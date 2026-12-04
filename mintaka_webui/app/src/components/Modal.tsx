@@ -1,5 +1,5 @@
-import { createEffect, type JSX, type ParentProps } from "solid-js"
-import { IconXMark } from "./icons"
+import {createEffect, type Element, type ParentProps} from "solid-js"
+import {IconXMark} from "./icons"
 
 export type ModalControlProps = {
     open: boolean,
@@ -8,12 +8,12 @@ export type ModalControlProps = {
 
 export function Modal(props: ParentProps & ModalControlProps & {
     id: string,
-    title: JSX.Element,
+    title: Element,
 }) {
     let dialogRef: HTMLDialogElement | undefined
 
-    createEffect(() => {
-        if (props.open) {
+    createEffect(() => props.open, open => {
+        if (open) {
             if (!dialogRef?.open) dialogRef?.showModal()
             return
         }

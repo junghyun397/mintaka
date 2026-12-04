@@ -1,5 +1,5 @@
-import { historyToString, parseHistory, type History } from "rusty-renju-web/rusty-renju"
-import { createEffect, type Accessor } from "solid-js"
+import {type History, historyToString, parseHistory} from "rusty-renju-web/rusty-renju"
+import {type Accessor, createEffect} from "solid-js"
 
 export type UrlParams = {
     readonly moves: History | undefined,
@@ -35,10 +35,11 @@ export function pushUrlParams(params: UrlParams) {
 }
 
 export function setupUrlSync(history: Accessor<History>, viewer: Accessor<boolean>) {
-    createEffect(() => {
-        pushUrlParams({
+    createEffect(
+        () => ({
             moves: history(),
             viewer: viewer(),
-        })
-    })
+        }),
+        pushUrlParams,
+    )
 }

@@ -1,23 +1,32 @@
-import { createMemo, createSelector, For, Index, Match, Switch, useContext } from "solid-js"
-import { AppContext } from "../context"
-import { INDEX_TO_POS, LETTERS, NUMS, type Pos } from "rusty-renju-web/rusty-renju"
-import { range } from "../utils/array"
-import { filter } from "../utils/undefined"
+import {createMemo, createProjection, For, Match, Switch, useContext} from "solid-js"
+import {AppContext} from "../context"
+import {INDEX_TO_POS, LETTERS, NUMS, type Pos} from "rusty-renju-web/rusty-renju"
+import {range} from "../utils/array"
+import {filter} from "../utils/undefined"
 
 export function Board() {
     const { gameSelectors, runtimeSelectors } = useContext(AppContext)!
 
     const lastSequence = createMemo(() => gameSelectors.history().length)
-    const prevSequence = createMemo(() => lastSequence() - 1)
     const winningSequence = createMemo(() =>
         gameSelectors.boardDescribe.winner?.components,
     )
 
-    const isLastSequence = createSelector(lastSequence)
-    const isPrevSequence = createSelector(prevSequence)
-    const inWinningSequence = createSelector(winningSequence, (pos: Pos, sequence) =>
-        sequence ? sequence.includes(pos) : false,
+    const lastSelection = createProjection(
+        () => ({ [lastSequence()]: true }),
     )
+    const previousSelection = createProjection(
+        () => ({ [lastSequence() - 1]: true }),
+    )
+    const winningSelection = createProjection(
+        () => Object.fromEntries(
+            (winningSequence() ?? []).map(pos => [pos, true]),
+        ),
+    )
+
+    const isLastSequence = (sequence: number) => lastSelection[sequence]
+    const isPrevSequence = (sequence: number) => previousSelection[sequence]
+    const inWinningSequence = (pos: Pos) => winningSelection[pos]
 
     // 1+2x15+1 = 32
     return <div class="relative h-full w-full rounded-box bg-[#efb072]">
@@ -51,7 +60,7 @@ export function Board() {
             class="absolute inset-0 p-[3.125%]" // 1/32
         >
             <div
-                class="
+                class={[`
                 grid h-full w-full
                 grid-cols-15 grid-rows-15
                 stroke-gray-500
@@ -59,22 +68,21 @@ export function Board() {
                 [&_button.stone.black]:fill-black
                 [&_button.stone.black_.glyph]:fill-white [&_button.stone.white]:fill-white
                 [&_button.stone.white_.glyph]:fill-black [&_button.winning]:stroke-green-500
-                "
-                classList={{
+                `, {
                     "[&_button]:cursor-not-allowed": gameSelectors.finished(),
                     "[&_button.forbidden]:cursor-not-allowed": gameSelectors.boardDescribe.player_color === "Black",
                     "[&_button]:cursor-wait": runtimeSelectors.inComputing(),
                     "[&_button]:cursor-crosshair": !runtimeSelectors.inComputing(),
-                }}
+                }]}
             >
-                <Index each={range(0, 15 * 15)}>{position =>
+                <For each={range(0, 15 * 15)}>{position =>
                     <Cell
-                        position={position()}
+                        position={position}
                         isLastSequence={isLastSequence}
                         isPrevSequence={isPrevSequence}
                         inWinningSequence={inWinningSequence}
                     />
-                }</Index>
+                }</For>
             </div>
         </div>
     </div>
@@ -88,28 +96,28 @@ function Cell(props: {
 }) {
     const { gameActions, persistConfig, gameSelectors } = useContext(AppContext)!
 
-    const pos = INDEX_TO_POS[props.position]
+    const pos = () => INDEX_TO_POS[props.position]
 
     const cell = createMemo(() => gameSelectors.boardDescribe.field[props.position])
 
     const stone = createMemo(() => filter(cell(), valid => valid.type === "Stone"))
-    const sequence = createMemo(() => gameSelectors.sequenceMap().get(pos))
+    const sequence = createMemo(() => gameSelectors.sequenceMap().get(pos()))
 
     return <button
-        id={pos}
-        title={pos}
-        classList={{
+        id={pos()}
+        title={pos()}
+        class={{
             "stone": cell().type === "Stone",
             "black": stone()?.content === "Black",
             "white": stone()?.content === "White",
             "forbidden": cell().type === "Forbidden",
-            "winning": props.inWinningSequence(pos),
+            "winning": props.inWinningSequence(pos()),
         }}
         style={{
             "grid-row": 15 - Math.trunc(props.position / 15),
             "grid-column": (props.position % 15) + 1,
         }}
-        onClick={[gameActions.play, pos]}
+        onClick={() => gameActions.play(pos())}
     >
         <Switch>
             <Match when={stone()}>

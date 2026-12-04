@@ -1,8 +1,6 @@
-import type { HashKey } from "rusty-renju-web/rusty-renju"
-import { createSignal, type Accessor, type Setter } from "solid-js"
-import { createStore, type SetStoreFunction } from "solid-js/store"
-import type { AppGameState } from "rusty-renju-web/rusty-renju"
-import type { MintakaRuntime } from "../controllers/runtime.controller"
+import type {AppGameState, HashKey} from "rusty-renju-web/rusty-renju"
+import {type Accessor, createSignal, createStore, type Setter, type StoreSetter} from "solid-js"
+import type {MintakaRuntime} from "../controllers/runtime.controller"
 
 export type AppState = {
     readonly mintakaRuntime: Accessor<MintakaRuntime>,
@@ -12,7 +10,7 @@ export type AppState = {
     readonly setGameState: Setter<AppGameState>,
 
     readonly winRateTable: Record<HashKey, number>,
-    readonly setWinRateTable: SetStoreFunction<Record<HashKey, number>>,
+    readonly setWinRateTable: StoreSetter<Record<HashKey, number>>,
 }
 
 export function createAppState(initial: AppGameState): AppState {

@@ -1,23 +1,43 @@
-import type { ForwardMethod, HistoryTree } from "rusty-renju-web/HistoryTree"
-import { buildGameStateFromHistorySource, emptyAppGameState, type AppGameState, type BestMove, type HashKey, type Pos } from "rusty-renju-web/rusty-renju"
+import type {ForwardMethod, HistoryTree} from "rusty-renju-web/HistoryTree"
+import {
+    type AppGameState,
+    type BestMove,
+    buildGameStateFromHistorySource,
+    emptyAppGameState,
+    type HashKey,
+    type Pos
+} from "rusty-renju-web/rusty-renju"
 
 interface GameController {
-    clear: () => void,
-    play: (pos: Pos) => "ok" | "illegal",
-    forward: (method: ForwardMethod) => "ok" | "illegal",
-    bulkForward: (method: ForwardMethod) => "ok" | "illegal",
-    backward: () => "ok" | "illegal",
-    bulkBackward: () => "ok" | "illegal",
+    snapshot: () => AppGameState,
+    clear: () => AppGameState,
+    play: (pos: Pos) => AppGameState | "illegal",
+    forward: (method: ForwardMethod) => AppGameState | "illegal",
+    bulkForward: (method: ForwardMethod) => AppGameState | "illegal",
+    backward: () => AppGameState | "illegal",
+    bulkBackward: () => AppGameState | "illegal",
     applyBestMove: (bestMove: BestMove, historySnapshot: HistoryTree) => HashKey,
 }
 
 export function createGameController(
-    gameState: () => AppGameState,
-    setGameState: (gameState: AppGameState) => void,
+    initial: AppGameState,
+    publish: (gameState: AppGameState) => void,
 ): GameController {
+    let current = initial
+    const gameState = () => current
+
+    const setGameState = (next: AppGameState) => {
+        current = next
+
+        publish(next)
+
+        return next
+    }
+
     return {
+        snapshot: gameState,
         clear: () => {
-            setGameState(emptyAppGameState())
+            return setGameState(emptyAppGameState())
         },
         play: (pos: Pos) => {
             if (pos ? !gameState().boardWorker.isLegalMove(pos) : true)
@@ -28,9 +48,7 @@ export function createGameController(
 
             const historyTree = gameState().historyTree.push({ hashKey, pos })
 
-            setGameState({ boardWorker, historyTree })
-
-            return "ok"
+            return setGameState({ boardWorker, historyTree })
         },
         forward: (method: ForwardMethod) => {
             const result = gameState().historyTree.forward(method)
@@ -39,9 +57,7 @@ export function createGameController(
 
             const boardWorker = gameState().boardWorker.set(entry.pos!)
 
-            setGameState({ boardWorker, historyTree })
-
-            return "ok"
+            return setGameState({ boardWorker, historyTree })
         },
         bulkForward: (method: ForwardMethod) => {
             const result = gameState().historyTree.bulkForward(method)
@@ -52,9 +68,7 @@ export function createGameController(
             for (const entry of entries)
                 boardWorker = boardWorker.set(entry.pos)
 
-            setGameState({ boardWorker, historyTree })
-
-            return "ok"
+            return setGameState({ boardWorker, historyTree })
         },
         backward: () => {
             const result = gameState().historyTree.backward()
@@ -63,9 +77,7 @@ export function createGameController(
 
             const boardWorker = gameState().boardWorker.unset(entry.pos!)
 
-            setGameState({ boardWorker, historyTree })
-
-            return "ok"
+            return setGameState({ boardWorker, historyTree })
         },
         bulkBackward: () => {
             const result = gameState().historyTree.bulkBackward()
@@ -76,9 +88,7 @@ export function createGameController(
             for (const entry of entries.reverse())
                 boardWorker = boardWorker.unset(entry.pos)
 
-            setGameState({ boardWorker, historyTree })
-
-            return "ok"
+            return setGameState({ boardWorker, historyTree })
         },
         applyBestMove: (bestMove: BestMove, historySnapshot: HistoryTree) => {
             let { boardWorker, historyTree } = gameState()

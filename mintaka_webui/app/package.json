@@ -10,17 +10,20 @@
     "serve": "pnpm run build && pnpm run preview"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
-    "@types/node": "^25.9.5",
-    "daisyui": "^5.7.28",
-    "solid-devtools": "^0.34.5",
-    "tailwindcss": "^4.3.3",
-    "vite": "^7.3.6",
-    "vite-plugin-solid": "^2.11.14"
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "daisyui": "^5.8.3",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.1"
   },
   "dependencies": {
-    "@solid-primitives/storage": "^4.4.0",
+    "@solid-primitives/storage": "^5.0.1",
+    "@solidjs/web": "^2.0.4",
     "rusty-renju-web": "workspace:*",
-    "solid-js": "^1.9.15"
+    "solid-js": "^2.0.4"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

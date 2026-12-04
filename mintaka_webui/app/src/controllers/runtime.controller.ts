@@ -1,16 +1,30 @@
-import type { HistoryTree } from "rusty-renju-web/HistoryTree"
-import { DefaultWorkerConfig, MaxWorkerConfig, MintakaWorkerProvider } from "rusty-renju-web/provider/mintaka.worker.provider"
-import { buildMintakaRuntime, type IdleState, type MintakaRuntimeState } from "rusty-renju-web/mintaka.runtime"
-import { assertNever } from "rusty-renju-web/utils/never"
-import { createSession, MintakaServerProvider, type MintakaServerConfig } from "rusty-renju-web/provider/mintaka.server.provider"
-import type { MintakaProvider } from "rusty-renju-web/provider/mintaka.provider"
+import type {HistoryTree} from "rusty-renju-web/HistoryTree"
 import {
-    calculateWinRate, defaultRenjuBoard,
-    type AppGameState, type BestMove, type Board, type Color, type CommandResult,
-    type Config, type GameState, type HashKey, type History, type MaybePos,
+    DefaultWorkerConfig,
+    MaxWorkerConfig,
+    MintakaWorkerProvider
+} from "rusty-renju-web/provider/mintaka.worker.provider"
+import {buildMintakaRuntime, type MintakaRuntimeState} from "rusty-renju-web/mintaka.runtime"
+import {assertNever} from "rusty-renju-web/utils/never"
+import {
+    createSession,
+    type MintakaServerConfig,
+    MintakaServerProvider
+} from "rusty-renju-web/provider/mintaka.server.provider"
+import type {MintakaProvider} from "rusty-renju-web/provider/mintaka.provider"
+import {
+    type AppGameState,
+    type BestMove,
+    calculateWinRate,
+    type Color,
+    type CommandResult,
+    type Config,
+    defaultRenjuBoard,
+    type HashKey,
+    type MaybePos,
 } from "rusty-renju-web/rusty-renju"
-import { extractStatics, type Configs, type MintakaStatics } from "rusty-renju-web/mintaka"
-import { MINTAKA_CONFIG_VERSION } from "rusty-renju-web/config"
+import {type Configs, extractStatics, type MintakaStatics} from "rusty-renju-web/mintaka"
+import {MINTAKA_CONFIG_VERSION} from "rusty-renju-web/config"
 
 interface RuntimeController {
     unloadRuntime: () => void,
@@ -19,7 +33,7 @@ interface RuntimeController {
     launch: (snapshot: AppGameState) => void,
     abort: () => void,
     clear: () => Promise<void>,
-    syncPlay: (beforeHash: HashKey, pos: MaybePos) => Promise<void>,
+    syncPlay: (beforeHash: HashKey, pos: MaybePos) => Promise<boolean>,
     updateConfig: (config: Config) => void,
     restoreDefaultConfig: () => void,
 }
@@ -52,84 +66,73 @@ export type MintakaRuntime =
     | undefined
 
 export function createRuntimeController(
-    mintakaRuntime: () => MintakaRuntime,
-    setMintakaRuntime: (runtime: MintakaRuntime) => void,
+    publish: (runtime: MintakaRuntime) => void,
     upsertWinRate: (hash: HashKey, color: Color, winRate: number) => void,
-    handleBestMove: (bestMove: BestMove, historySnapShot: HistoryTree) => HashKey,
+    handleBestMove: (bestMove: BestMove, historySnapshot: HistoryTree) => HashKey,
 ): RuntimeController {
     const persistProviderConfigController = createPersistProviderConfigController()
 
-    const handleCommandResult = (runtime: MintakaReadyRuntime, state: IdleState, commandResult: CommandResult) => {
-        setMintakaRuntime({ ...runtime, state: state.commandResult(commandResult) })
+    let current: MintakaRuntime
+
+    const setRuntime = (runtime: MintakaRuntime) => {
+        current = runtime
+
+        publish(runtime)
     }
 
-    const syncAll = async (gameState: GameState) => {
-        console.log("syncall")
+    const isCurrent = (provider: MintakaProvider) =>
+        current?.type === "ready" && current.provider === provider
 
-        const runtime = mintakaRuntime()
+    const handleCommandResult = (provider: MintakaProvider, result: CommandResult) => {
+        if (!isCurrent(provider) || current?.type !== "ready" || current.state.type !== "idle") return
 
-        if (runtime?.type !== "ready" || runtime?.state.type !== "idle")
-            return
-
-        const commandResult = await runtime.provider.command({
-            type: "Sync",
-            content: gameState,
-        })
-
-        handleCommandResult(runtime, runtime.state, commandResult)
+        setRuntime({ ...current, state: current.state.commandResult(result) })
     }
 
-    const syncPlay = async (snapshot: HashKey, pos: MaybePos) => {
-        const runtime = mintakaRuntime()
+    const syncPlay = async (hash: HashKey, pos: MaybePos) => {
+        const runtime = current
 
-        if (runtime === undefined)
-            return
+        if (runtime?.type !== "ready" || runtime.state.type !== "idle")
+            return false
 
-        if (runtime?.type !== "ready" || runtime?.state.type !== "idle")
-            return
+        if (runtime.state.snapshot !== hash) return true
 
-        if (runtime.state.snapshot !== snapshot)
-            return
+        const result = await runtime.provider.command({ type: "Play", content: { hash, pos } })
 
-        const commandResult = await runtime.provider.command({ type: "Play", content: { hash: snapshot, pos } })
+        handleCommandResult(runtime.provider, result)
 
-        handleCommandResult(runtime, runtime.state, commandResult)
+        return isCurrent(runtime.provider)
     }
 
     const clear = async () => {
-        const runtime = mintakaRuntime()
+        const runtime = current
 
-        if (runtime === undefined)
+        if (runtime?.type !== "ready" || runtime.state.type !== "idle")
             return
 
-        if (runtime?.type !== "ready" || runtime?.state.type !== "idle")
-            return
+        const result = await runtime.provider.command({ type: "Clear" })
 
-        const commandResult = await runtime.provider.command({ type: "Clear" })
-
-        handleCommandResult(runtime, runtime.state, commandResult)
+        handleCommandResult(runtime.provider, result)
     }
 
     const subscribeRuntime = (provider: MintakaProvider) => {
         provider.subscribeResponse(response => {
-            const runtime = mintakaRuntime()
+            if (!isCurrent(provider) || current?.type !== "ready") return
 
-            if (runtime?.type !== "ready") {
-                provider.dispose()
-                return
-            }
+            const runtime = current
 
             switch (response.type) {
                 case "Begins": {
                     if (runtime.state.type !== "launched") return
 
-                    setMintakaRuntime({ ...runtime, state: runtime.state.begins(response.content) })
+                    setRuntime({ ...runtime, state: runtime.state.begins(response.content) })
+
                     break
                 }
                 case "Nodes": {
                     if (runtime.state.type !== "streaming") return
 
-                    setMintakaRuntime({ ...runtime, statics: { ...runtime.statics!, totalNodesIn1k: response.content } })
+                    setRuntime({ ...runtime, statics: { ...runtime.statics!, totalNodesIn1k: response.content } })
 
                     break
                 }
@@ -138,9 +141,10 @@ export function createRuntimeController(
 
                     const statics = extractStatics(response.content)
 
-                    setMintakaRuntime({ ...runtime, state: runtime.state.status(response.content), statics })
+                    setRuntime({ ...runtime, state: runtime.state.status(response.content), statics })
 
                     upsertWinRate(response.content.hash, runtime.state.historySnapshot.playerColor, calculateWinRate(response.content.score))
+
                     break
                 }
                 case "BestMove": {
@@ -150,18 +154,28 @@ export function createRuntimeController(
 
                     const afterHash = handleBestMove(response.content, runtime.state.historySnapshot)
 
-                    const nextRuntime = { ...runtime, state: runtime.state.bestMove(afterHash, response.content), statics }
+                    const color = runtime.state.historySnapshot.playerColor
 
-                    const snapshotColor = runtime.state.historySnapshot.playerColor
+                    const idle = runtime.state.bestMove(afterHash, response.content)
 
-                    upsertWinRate(response.content.position_hash, snapshotColor, calculateWinRate(response.content.score))
-                    upsertWinRate(afterHash, snapshotColor, calculateWinRate(response.content.score))
+                    setRuntime({ ...runtime, statics })
 
-                    runtime.provider.command({
+                    upsertWinRate(response.content.position_hash, color, calculateWinRate(response.content.score))
+                    upsertWinRate(afterHash, color, calculateWinRate(response.content.score))
+
+                    void provider.command({
                         type: "Play",
-                        content: { hash: response.content.position_hash, pos: response.content.best_move } },
-                    ).then(result => {
-                        handleCommandResult(nextRuntime, nextRuntime.state, result)
+                        content: { hash: response.content.position_hash, pos: response.content.best_move },
+                    }).then(result => {
+                        if (!isCurrent(provider) || current?.type !== "ready") return
+
+                        setRuntime({ ...current, state: idle.commandResult(result) })
+                    }).catch(error => {
+                        if (!isCurrent(provider) || current?.type !== "ready") return
+
+                        setRuntime({ ...current, state: idle })
+
+                        console.error(error)
                     })
 
                     break
@@ -176,44 +190,55 @@ export function createRuntimeController(
     }
 
     const unloadRuntime = () => {
-        const runtime = mintakaRuntime()
+        const runtime = current
 
-        if (runtime?.type === "ready") {
-            runtime.provider.dispose()
-        }
+        setRuntime(undefined)
 
-        setMintakaRuntime(undefined)
+        if (runtime?.type === "ready") runtime.provider.dispose()
     }
 
     const loadServerRuntime = async (serverConfig: MintakaServerConfig) => {
-        const board: Board = defaultRenjuBoard()
-        const history: History = []
+        unloadRuntime()
 
-        let storedConfig = persistProviderConfigController.load({ type: "server", config: serverConfig })
+        const board = defaultRenjuBoard()
+        let provider: MintakaServerProvider | undefined
 
-        setMintakaRuntime({ type: "loading", progress: { type: "server" } })
+        setRuntime({ type: "loading", progress: { type: "server" } })
 
-        const session = await createSession(serverConfig, { board_data: board, history }, storedConfig)
+        try {
+            const config = persistProviderConfigController.load({ type: "server", config: serverConfig })
 
-        const provider = new MintakaServerProvider(serverConfig, session)
+            const session = await createSession(serverConfig, { board_data: board, history: [] }, config)
 
-        const configs = await provider.configs()
+            provider = new MintakaServerProvider(serverConfig, session)
 
-        const runtimeState = buildMintakaRuntime(board.hash_key)
-        const runtime: MintakaRuntime = { type: "ready", provider, state: runtimeState, configs }
+            const configs = await provider.configs()
 
-        subscribeRuntime(provider)
+            setRuntime({ type: "ready", provider, state: buildMintakaRuntime(board.hash_key), configs })
 
-        setMintakaRuntime(runtime)
+            subscribeRuntime(provider)
+        } catch (error) {
+            provider?.dispose()
+
+            setRuntime(undefined)
+
+            console.error(error)
+        }
     }
 
-    const isReadyIdleRuntime = (runtime: MintakaRuntime): runtime is MintakaReadyRuntime & { state: IdleState } =>
-        runtime !== undefined && runtime.type === "ready" && runtime.state.type === "idle"
+    const storeConfig = async (select: (configs: Configs) => Config) => {
+        const runtime = current
 
-    const storeConfig = async (runtime: MintakaReadyRuntime & { state: IdleState }, config: Config) => {
+        if (runtime?.type !== "ready" || runtime.state.type !== "idle")
+            return
+
+        const config = select(runtime.configs)
+
         await runtime.provider.config(config)
 
-        setMintakaRuntime({ ...runtime, configs: { ...runtime.configs, config } })
+        if (!isCurrent(runtime.provider) || current?.type !== "ready") return
+
+        setRuntime({ ...current, configs: { ...current.configs, config } })
 
         switch (runtime.provider.type) {
             case "worker": {
@@ -229,44 +254,46 @@ export function createRuntimeController(
     }
 
     const launch = async (snapshot: AppGameState) => {
-        const runtime = mintakaRuntime()
+        const runtime = current
 
-        if (runtime?.type !== "ready" || runtime?.state.type !== "idle")
+        if (runtime?.type !== "ready" || runtime.state.type !== "idle")
             return
 
-        let positionHash = snapshot.boardWorker.hashKey()
+        const hash = snapshot.boardWorker.hashKey()
+        let idle = runtime.state
 
-        let response = await runtime.provider.launch(positionHash, runtime.configs.config.initial_timer, "Best")
+        setRuntime({ ...runtime, state: idle.launch(snapshot.historyTree) })
 
-        if (response === "snapshot-mismatch") {
-            await syncAll({ board_data: snapshot.boardWorker.value(), history: snapshot.historyTree.toHistory() })
+        try {
+            let response = await runtime.provider.launch(hash, runtime.configs.config.initial_timer, "Best")
 
-            response = await runtime.provider.launch(positionHash, runtime.configs.config.initial_timer, "Best")
+            if (!isCurrent(runtime.provider)) return
 
             if (response === "snapshot-mismatch") {
-                throw new Error("broken provider")
+                const result = await runtime.provider.command({
+                    type: "Sync",
+                    content: { board_data: snapshot.boardWorker.value(), history: snapshot.historyTree.toHistory() },
+                })
+
+                if (!isCurrent(runtime.provider)) return
+
+                idle = idle.commandResult(result)
+
+                setRuntime({ ...runtime, state: idle.launch(snapshot.historyTree) })
+
+                response = await runtime.provider.launch(hash, runtime.configs.config.initial_timer, "Best")
+
+                if (!isCurrent(runtime.provider)) return
+
+                if (response === "snapshot-mismatch") throw new Error("Provider position does not match the game")
             }
+        } catch (error) {
+            if (!isCurrent(runtime.provider) || current?.type !== "ready") return
+
+            setRuntime({ ...current, state: idle })
+
+            throw error
         }
-
-        setMintakaRuntime({ ...runtime, state: runtime.state.launch(snapshot.historyTree) })
-    }
-
-    const updateConfig = async (config: Config) => {
-        const runtime = mintakaRuntime()
-
-        if (!isReadyIdleRuntime(runtime))
-            return
-
-        await storeConfig(runtime, config)
-    }
-
-    const restoreDefaultConfig = async () => {
-        const runtime = mintakaRuntime()
-
-        if (!isReadyIdleRuntime(runtime))
-            return
-
-        await storeConfig(runtime, runtime.configs.default_config)
     }
 
     return {
@@ -274,46 +301,40 @@ export function createRuntimeController(
         loadWorkerRuntime: () => {
             unloadRuntime()
 
-            const board: Board = defaultRenjuBoard()
-            const history: History = []
+            const board = defaultRenjuBoard()
 
-            let config = persistProviderConfigController.load({ type: "worker" }) ?? DefaultWorkerConfig
-            const configs = { default_config: DefaultWorkerConfig, max_config: MaxWorkerConfig, config: config }
+            const config = persistProviderConfigController.load({ type: "worker" }) ?? DefaultWorkerConfig
+            const configs = { default_config: DefaultWorkerConfig, max_config: MaxWorkerConfig, config }
 
-            const provider = new MintakaWorkerProvider({ board_data: board, history }, config)
+            const provider = new MintakaWorkerProvider({ board_data: board, history: [] }, config)
 
-            const runtimeState = buildMintakaRuntime(board.hash_key)
-            const runtime: MintakaRuntime = { type: "ready", provider, state: runtimeState, configs }
+            setRuntime({ type: "ready", provider, state: buildMintakaRuntime(board.hash_key), configs })
 
             subscribeRuntime(provider)
-
-            setMintakaRuntime(runtime)
         },
-        tryLoadServerRuntime: (serverConfig: MintakaServerConfig) => {
-            unloadRuntime()
-
+        tryLoadServerRuntime: serverConfig => {
             void loadServerRuntime(serverConfig)
         },
-        launch: (snapshot: AppGameState) => {
-            void launch(snapshot)
+        launch: snapshot => {
+            void launch(snapshot).catch(console.error)
         },
         abort: () => {
-            const runtime = mintakaRuntime()
+            const runtime = current
 
-            if (runtime?.type !== "ready" || runtime?.state.type === "idle")
+            if (runtime?.type !== "ready" || runtime.state.type === "idle")
                 return
 
-            runtime.provider.control({ type: "abort" })
+            setRuntime({ ...runtime, state: runtime.state.abort() })
 
-            setMintakaRuntime({ ...runtime, state: runtime.state.abort() })
+            runtime.provider.control({ type: "abort" })
         },
         clear,
         syncPlay,
-        updateConfig: (config: Config) => {
-            void updateConfig(config)
+        updateConfig: config => {
+            void storeConfig(() => config).catch(console.error)
         },
         restoreDefaultConfig: () => {
-            void restoreDefaultConfig()
+            void storeConfig(configs => configs.default_config).catch(console.error)
         },
     }
 }

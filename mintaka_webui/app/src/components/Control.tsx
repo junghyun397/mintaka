@@ -1,15 +1,29 @@
-import { createSignal, Match, Show, Switch, useContext } from "solid-js"
-import { AppContext } from "../context"
+import {createSignal, Match, Show, Switch, useContext} from "solid-js"
+import {AppContext} from "../context"
 import {
-    IconArrowUturnRight, IconChevronDoubleLeft, IconChevronDoubleRight, IconChevronLeft, IconChevronRight,
-    IconCog8Tooth, IconDocument, IconGitBranch, IconInformationCircle, IconMagnifyingGlassMinus, IconMagnifyingGlassPlus, IconBars3,
-    IconMoon, IconPause, IconPlay, IconStop, IconSun, IconThemeAuto,
+    IconArrowUturnRight,
+    IconBars3,
+    IconChevronDoubleLeft,
+    IconChevronDoubleRight,
+    IconChevronLeft,
+    IconChevronRight,
+    IconCog8Tooth,
+    IconDocument,
+    IconGitBranch,
+    IconInformationCircle,
+    IconMagnifyingGlassMinus,
+    IconMagnifyingGlassPlus,
+    IconMoon,
+    IconPause,
+    IconPlay,
+    IconStop,
+    IconSun,
+    IconThemeAuto,
 } from "./icons"
-import { nextHistoryDisplay, nextTheme } from "../stores/persist.config"
-import { About } from "./About"
-import { Portal } from "solid-js/web"
-import { History } from "./History"
-import { Dashboard } from "./Dashboard"
+import {About} from "./About"
+import {Portal} from "@solidjs/web"
+import {History} from "./History"
+import {Dashboard} from "./Dashboard"
 
 export function Control() {
     return <div class="flex gap-2 rounded-box bg-base-100 p-2 max-xs:gap-1 max-xs:p-1">
@@ -26,8 +40,7 @@ function ControlButtons() {
         <Show when={gameSelectors.history().length === 0 && gameSelectors.historyTree().forwardable} fallback={
             <button
                 title="Undo all moves"
-                class="btn btn-square"
-                classList={{ "btn-disabled": !gameSelectors.historyTree().backwardable }}
+                class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().backwardable }]}
                 onClick={gameActions.bulkBackward}
             >
                 <IconChevronDoubleLeft />
@@ -43,8 +56,7 @@ function ControlButtons() {
         </Show>
         <button
             title="Undo"
-            class="btn btn-square"
-            classList={{ "btn-disabled": !gameSelectors.historyTree().backwardable }}
+            class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().backwardable }]}
             onClick={gameActions.backward}
         >
             <IconChevronLeft />
@@ -88,8 +100,7 @@ function ControlButtons() {
         <Show when={gameSelectors.historyTree().inBranchHead} fallback={
             <button
                 title="Redo"
-                class="btn btn-square"
-                classList={{ "btn-disabled": !gameSelectors.historyTree().forwardable }}
+                class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().forwardable }]}
                 onClick={[gameActions.forward, "continue"]}
             >
                 <IconChevronRight />
@@ -126,8 +137,7 @@ function ControlButtons() {
         </Show>
         <button
             title="Redo all moves"
-            class="btn btn-square"
-            classList={{ "btn-disabled": !gameSelectors.historyTree().bulkForwardable }}
+            class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().bulkForwardable }]}
             onClick={[gameActions.bulkForward, "continue"]}
         >
             <IconChevronDoubleRight />
@@ -156,17 +166,9 @@ function DashboardButton() {
 }
 
 function ConfigButton() {
-    const { persistConfig, setPersistConfig } = useContext(AppContext)!
+    const { persistConfig, appActions } = useContext(AppContext)!
 
-    const cycleTheme = () =>
-        setPersistConfig("theme", nextTheme(persistConfig.theme))
-
-    const cycleHistoryDisplay = () =>
-        setPersistConfig("historyDisplay", nextHistoryDisplay(persistConfig.historyDisplay))
-
-    const toggleZoomBoard = () => {
-        setPersistConfig("zoomBoard", !persistConfig.zoomBoard)
-    }
+    const { cycleTheme, cycleHistoryDisplay, toggleZoomBoard } = appActions
 
     const [openBranch, setOpenBranch] = createSignal(false)
 

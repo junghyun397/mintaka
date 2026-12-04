@@ -1,5 +1,5 @@
-import { createEffect, onCleanup, onMount } from "solid-js"
-import type { PersistConfig, Theme } from "./stores/persist.config"
+import {createEffect, onSettled} from "solid-js"
+import type {PersistConfig, Theme} from "./stores/persist.config"
 
 const removeTheme = () =>
     document.documentElement.removeAttribute("data-theme")
@@ -9,7 +9,7 @@ const applyTheme = (theme: Exclude<Theme, "system">) => {
 }
 
 export function setupThemeSync(persistConfig: PersistConfig) {
-    onMount(() => {
+    onSettled(() => {
         const mediaQueryList = window.matchMedia("(prefers-color-scheme: dark)")
 
         const handler = () => {
@@ -19,15 +19,13 @@ export function setupThemeSync(persistConfig: PersistConfig) {
 
         mediaQueryList.addEventListener?.("change", handler)
 
-        onCleanup(() => {
-            mediaQueryList.removeEventListener?.("change", handler)
-        })
+        return () => mediaQueryList.removeEventListener("change", handler)
     })
 
-    createEffect(() => {
-        if (persistConfig.theme === "system")
+    createEffect(() => persistConfig.theme, theme => {
+        if (theme === "system")
             removeTheme()
         else
-            applyTheme(persistConfig.theme)
+            applyTheme(theme)
     })
 }

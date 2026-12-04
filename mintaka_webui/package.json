@@ -11,11 +11,11 @@
     "serve": "pnpm run build && pnpm --filter mintaka-webui run preview"
   },
   "devDependencies": {
-    "@stylistic/eslint-plugin": "^5.10.0",
-    "@typescript-eslint/parser": "^8.69.0",
-    "eslint": "^9.39.5",
-    "eslint-plugin-better-tailwindcss": "^3.8.0",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^5.9.3"
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "@typescript-eslint/parser": "^8.74.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-better-tailwindcss": "^4.11.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,12 +1,11 @@
-import { AppContext } from "../context"
-import { createEffect, createMemo, createResource, createSignal, Match, on, Show, Switch, useContext } from "solid-js"
-import { unwrap } from "solid-js/store"
-import type { Config, TimeUnit, TimeValue } from "rusty-renju-web/rusty-renju"
-import { flatmap } from "../utils/undefined"
-import { SERVER_PROTOCOL, SERVER_URL, WEB_WORKER_READY } from "rusty-renju-web/config"
-import { formatNodes, nps, updateTimeUnit, timeValue, timeValueInUnit } from "rusty-renju-web/mintaka"
-import { checkHealth, type MintakaServerConfig } from "rusty-renju-web/provider/mintaka.server.provider"
-import { Modal, type ModalControlProps } from "./Modal"
+import {AppContext} from "../context"
+import {createMemo, createSignal, isPending, latest, Loading, Match, Show, snapshot, Switch, useContext} from "solid-js"
+import type {Config, TimeUnit, TimeValue} from "rusty-renju-web/rusty-renju"
+import {flatmap} from "../utils/undefined"
+import {SERVER_PROTOCOL, SERVER_URL, WEB_WORKER_READY} from "rusty-renju-web/config"
+import {formatNodes, nps, timeValue, timeValueInUnit, updateTimeUnit} from "rusty-renju-web/mintaka"
+import {checkHealth, type MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
+import {Modal, type ModalControlProps} from "./Modal"
 
 export function Dashboard(props: ModalControlProps) {
     const { runtimeSelectors } = useContext(AppContext)!
@@ -77,10 +76,19 @@ function RuntimeConfig() {
 }
 
 function ServerConfigSections() {
-    const { runtimeSelectors, appActions, persistConfig, setPersistConfig } = useContext(AppContext)!
+    const { runtimeSelectors, appActions, appSelectors, persistConfig } = useContext(AppContext)!
 
-    const [address, setAddress] = createSignal(persistConfig.serverConfig?.address ?? SERVER_URL)
-    const [apiPassword, setApiPassword] = createSignal(persistConfig.serverConfig?.apiPassword ?? "")
+    const [address, setAddress] = createSignal(() => {
+        appSelectors.settingsRevision()
+
+        return persistConfig.serverConfig?.address ?? SERVER_URL
+    })
+
+    const [apiPassword, setApiPassword] = createSignal(() => {
+        appSelectors.settingsRevision()
+
+        return persistConfig.serverConfig?.apiPassword ?? ""
+    })
 
     const candidateServerConfig = createMemo<MintakaServerConfig | undefined>(() => {
         if (!/^((([a-zA-Z0-9-]+\.)*[a-zA-Z0-9-]+)|(\d{1,3}(\.\d{1,3}){3})):[0-9]+$/.test(address()))
@@ -92,34 +100,37 @@ function ServerConfigSections() {
         }
     })
 
-    const [serverConfig, { mutate }] = createResource(candidateServerConfig, async (currentConfig) => {
-        try {
-            if (await checkHealth(currentConfig))
-                return currentConfig
-        } catch (e) {}
+    const serverConfig = createMemo(async () => {
+        const candidate = candidateServerConfig()
 
-        return undefined
+        if (candidate === undefined) return undefined
+
+        try {
+            return await checkHealth(candidate) ? candidate : undefined
+        } catch {
+            return undefined
+        }
     })
 
-    createEffect(on(candidateServerConfig, (config) => {
-        if (config === undefined) mutate(undefined)
-    }))
+    const connect = (verified: MintakaServerConfig) => {
+        const candidate = latest(candidateServerConfig)
 
-    createEffect(on(serverConfig, config => {
-        setPersistConfig("serverConfig", config)
-    }))
+        if (candidate?.address !== verified.address || candidate?.apiPassword !== verified.apiPassword) return
+
+        appActions.loadServerRuntime(verified)
+    }
 
     return <>
         <fieldset class="fieldset">
             <legend class="fieldset-legend">Server Address</legend>
-            <label class="input w-full" classList={{ "input-error": candidateServerConfig() === undefined }}>
+            <label class={["input w-full", { "input-error": candidateServerConfig() === undefined }]}>
                 <span class="label">{SERVER_PROTOCOL}://</span>
                 <input
                     type="text"
                     placeholder="localhost:8085"
-                    disabled={runtimeSelectors.runtimeType() === "ready"}
+                    disabled={runtimeSelectors.runtimeType() !== undefined}
                     value={address()}
-                    onChange={event => {
+                    onInput={event => {
                         if (!(event.target instanceof HTMLInputElement)) return
 
                         setAddress(event.target.value)
@@ -134,10 +145,10 @@ function ServerConfigSections() {
                 <input
                     type="password"
                     autocomplete="current-password"
-                    disabled={runtimeSelectors.runtimeType() === "ready"}
+                    disabled={runtimeSelectors.runtimeType() !== undefined}
                     value={apiPassword()}
                     placeholder="No password required"
-                    onChange={event => {
+                    onInput={event => {
                         if (!(event.target instanceof HTMLInputElement)) return
 
                         setApiPassword(event.target.value)
@@ -161,20 +172,35 @@ function ServerConfigSections() {
                     Disconnect
                 </button>
             </Match>
-            <Match when={false}>
-                <button
-                    class="btn"
-                    classList={{
-                        "btn-success": serverConfig() !== undefined,
-                        "btn-disabled": serverConfig() === undefined,
-                    }}
-                    onClick={appActions.loadServerRuntime}
-                >
-                    Connect
-                </button>
+            <Match when={runtimeSelectors.runtimeType() === undefined}>
+                <Loading fallback={<button class="btn" disabled>Checking server…</button>}>
+                    <ServerConnectButton
+                        config={serverConfig()}
+                        pending={isPending(serverConfig)}
+                        onConnect={connect}
+                    />
+                </Loading>
             </Match>
         </Switch>
     </>
+}
+
+function ServerConnectButton(props: {
+    config: MintakaServerConfig | undefined,
+    pending: boolean,
+    onConnect: (config: MintakaServerConfig) => void,
+}) {
+    return <button
+        class={["btn", { "btn-success": props.config !== undefined && !props.pending }]}
+        disabled={props.config === undefined || props.pending}
+        onClick={() => {
+            const config = props.config
+
+            if (config !== undefined && !props.pending) props.onConnect(config)
+        }}
+    >
+        {props.pending ? "Checking server…" : "Connect"}
+    </button>
 }
 
 function ConfigSections(props: { config: Config, maxConfig: Config }) {
@@ -187,7 +213,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
     const toTimeValue = (value: number) => timeValue(value, timeUnit())
 
     const handleTimeUnitChange = (unit: TimeUnit) => {
-        const config = unwrap(props.config)
+        const config = snapshot(props.config)
         appActions.updateConfig({ ...config, initial_timer: updateTimeUnit(config.initial_timer, unit) })
     }
 
@@ -195,7 +221,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
         <div>
             <h3 class="text font-bold">Resources</h3>
             <NumericConfigSection
-                produce={value => ({ ...unwrap(props.config), workers: value })}
+                produce={value => ({ ...snapshot(props.config), workers: value })}
                 value={props.config.workers}
                 min={1}
                 max={props.maxConfig.workers ?? 1}
@@ -204,7 +230,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
                 description="CPU cores. Must be less than the number of logical CPUs."
             />
             <NumericConfigSection
-                produce={value => ({ ...unwrap(props.config), tt_size: value })}
+                produce={value => ({ ...snapshot(props.config), tt_size: value })}
                 value={props.config.tt_size}
                 min={1024 * 1024 * 16}
                 max={props.maxConfig.tt_size ?? 1024 * 1024 * 1024 * 8}
@@ -237,7 +263,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
             </div>
             <NumericConfigSection
                 produce={value => {
-                    const config = unwrap(props.config)
+                    const config = snapshot(props.config)
                     return {
                         ...config,
                         initial_timer: {
@@ -256,7 +282,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
             />
             <NumericConfigSection
                 produce={value => {
-                    const config = unwrap(props.config)
+                    const config = snapshot(props.config)
                     return {
                         ...config,
                         initial_timer: {
@@ -274,7 +300,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
             />
             <NumericConfigSection
                 produce={value => {
-                    const config = unwrap(props.config)
+                    const config = snapshot(props.config)
                     return {
                         ...config,
                         initial_timer: {
@@ -295,7 +321,7 @@ function ConfigSections(props: { config: Config, maxConfig: Config }) {
         <div>
             <h3 class="text font-bold">Search Limits</h3>
             <NumericConfigSection
-                produce={value => ({ ...unwrap(props.config), max_depth: value })}
+                produce={value => ({ ...snapshot(props.config), max_depth: value })}
                 value={props.config.max_depth}
                 optional
                 placeholder="unlimited"
@@ -364,10 +390,9 @@ function NumericConfigSection(props: NumericConfigSectionProps) {
     return <fieldset class="fieldset">
         <legend class="fieldset-legend">{props.legend}</legend>
         <label
-            class="input w-full"
-            classList={{
+            class={["input w-full", {
                 "input-error": !isValid(),
-            }}
+            }]}
         >
             <input
                 type="number"

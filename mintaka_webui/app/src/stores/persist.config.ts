@@ -1,8 +1,8 @@
-import type { MintakaServerConfig } from "rusty-renju-web/provider/mintaka.server.provider"
-import type { MintakaProviderType } from "rusty-renju-web/provider/mintaka.provider"
-import { createStore, type SetStoreFunction } from "solid-js/store"
-import { makePersisted } from "@solid-primitives/storage"
-import { PERSIST_CONFIG_VERSION, WEB_WORKER_READY } from "rusty-renju-web/config"
+import type {MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
+import type {MintakaProviderType} from "rusty-renju-web/provider/mintaka.provider"
+import {createStore, onCleanup} from "solid-js"
+import {makePersisted} from "@solid-primitives/storage"
+import {PERSIST_CONFIG_VERSION, WEB_WORKER_READY} from "rusty-renju-web/config"
 
 const Themes = ["system", "dark", "light"] as const
 
@@ -38,16 +38,25 @@ export function defaultPersistConfig(): PersistConfig {
     }
 }
 
-export function createPersistConfigStore(): [PersistConfig, SetStoreFunction<PersistConfig>] {
-    const [persistConfig, setPersistConfig] = makePersisted<
-        PersistConfig, [PersistConfig, SetStoreFunction<PersistConfig>]
-    >(createStore(defaultPersistConfig()),
-        { name: "persist-config-" + PERSIST_CONFIG_VERSION },
+export function normalizePersistConfig(config: PersistConfig): PersistConfig {
+    return {
+        ...config,
+        selectedProviderType: !WEB_WORKER_READY && config.selectedProviderType === "worker"
+            ? "server"
+            : config.selectedProviderType,
+    }
+}
+
+export function createPersistConfigStore() {
+    const [persistConfig, setPersistConfig, , dispose] = makePersisted(
+        createStore(normalizePersistConfig(defaultPersistConfig())),
+        {
+            name: "persist-config-" + PERSIST_CONFIG_VERSION,
+            deserialize: value => normalizePersistConfig({ ...defaultPersistConfig(), ...JSON.parse(value) }),
+        },
     )
 
-    if (!WEB_WORKER_READY && persistConfig.selectedProviderType === "worker") {
-        setPersistConfig("selectedProviderType", "server")
-    }
+    onCleanup(dispose)
 
-    return [persistConfig, setPersistConfig]
+    return [persistConfig, setPersistConfig] as const
 }

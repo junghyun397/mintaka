@@ -1,31 +1,62 @@
-import { createContext, createEffect, createMemo, type Accessor, type ParentProps } from "solid-js"
-import { createStore, reconcile, unwrap, type SetStoreFunction, type Store } from "solid-js/store"
-import type { ForwardMethod, HistoryTree } from "rusty-renju-web/HistoryTree"
-import { createPersistConfigStore, defaultPersistConfig, type PersistConfig } from "./stores/persist.config"
-import { createAppSettingsStore, type AppSettings } from "./stores/app.settings"
-import { createGameController } from "./controllers/game.controller"
-import { createRuntimeController, type MintakaRuntimeType } from "./controllers/runtime.controller"
-import { createAppState } from "./stores/app.state"
-import type { MintakaRuntimeState } from "rusty-renju-web/mintaka.runtime"
-import { filter, flatmap } from "./utils/undefined"
-import { parseUrlParams, setupUrlSync } from "./url"
-import { buildGameStateFromHistorySource, emptyAppGameState, type BoardDescribe, type Color, type Config, type HashKey, type History, type Pos } from "rusty-renju-web/rusty-renju"
-import { setupThemeSync } from "./theme"
-import { assertOk } from "./utils/response"
-import { assertNever } from "rusty-renju-web/utils/never"
-import type { Configs, MintakaStatics } from "rusty-renju-web/mintaka"
-import { WEB_WORKER_READY } from "rusty-renju-web/config"
+import {
+    type Accessor,
+    createContext,
+    createMemo,
+    createProjection,
+    createSignal,
+    latest,
+    onSettled,
+    type ParentProps,
+    snapshot,
+    type Store
+} from "solid-js"
+import type {ForwardMethod, HistoryTree} from "rusty-renju-web/HistoryTree"
+import {
+    createPersistConfigStore,
+    defaultPersistConfig,
+    nextHistoryDisplay,
+    nextTheme,
+    normalizePersistConfig,
+    type PersistConfig
+} from "./stores/persist.config"
+import {type AppSettings, createAppSettingsStore} from "./stores/app.settings"
+import {createGameController} from "./controllers/game.controller"
+import {createRuntimeController, type MintakaRuntimeType} from "./controllers/runtime.controller"
+import {createAppState} from "./stores/app.state"
+import type {MintakaRuntimeState} from "rusty-renju-web/mintaka.runtime"
+import {filter, flatmap} from "./utils/undefined"
+import {parseUrlParams, setupUrlSync} from "./url"
+import {
+    type AppGameState,
+    type BoardDescribe,
+    buildGameStateFromHistorySource,
+    type Color,
+    type Config,
+    emptyAppGameState,
+    type HashKey,
+    type History,
+    type Pos
+} from "rusty-renju-web/rusty-renju"
+import {setupThemeSync} from "./theme"
+import {assertNever} from "rusty-renju-web/utils/never"
+import type {Configs, MintakaStatics} from "rusty-renju-web/mintaka"
+import type {MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
+import {WEB_WORKER_READY} from "rusty-renju-web/config"
 
 interface AppActions {
     readonly loadWorkerRuntime: () => void,
     readonly switchServerRuntime: () => void,
-    readonly loadServerRuntime: () => void,
+    readonly loadServerRuntime: (config: MintakaServerConfig) => void,
+    readonly cycleTheme: () => void,
+    readonly cycleHistoryDisplay: () => void,
+    readonly toggleZoomBoard: () => void,
     readonly updateConfig: (config: Config) => void,
     readonly restoreDefaultConfig: () => void,
     readonly resetAppData: () => void,
 }
 
 interface AppSelectors {
+    readonly settingsRevision: Accessor<number>,
     readonly winRateTable: Store<Record<HashKey, number>>,
 }
 
@@ -68,10 +99,8 @@ type AppContext = {
     readonly gameSelectors: GameSelectors,
 
     readonly persistConfig: PersistConfig,
-    readonly setPersistConfig: SetStoreFunction<PersistConfig>,
 
     readonly appSettings: AppSettings,
-    readonly setAppSettings: SetStoreFunction<AppSettings>,
 }
 
 export const AppContext = createContext<AppContext>()
@@ -79,25 +108,30 @@ export const AppContext = createContext<AppContext>()
 export function AppContextProvider(props: ParentProps) {
     const initialUrlParam = parseUrlParams()
 
-    const appState = createAppState(
+    const initialGameState =
         flatmap(initialUrlParam.moves, history =>
             buildGameStateFromHistorySource({
                 type: "history",
                 content: history,
             }),
-        ) ?? emptyAppGameState(),
-    )
+        ) ?? emptyAppGameState()
+
+    const appState = createAppState(initialGameState)
+
+    const [settingsRevision, setSettingsRevision] = createSignal(0)
 
     const [persistConfig, setPersistConfig] = createPersistConfigStore()
 
-    const gameController = createGameController(appState.gameState, appState.setGameState)
+    const gameController = createGameController(initialGameState, appState.setGameState)
 
     const setWinRateTable = (hash: HashKey, color: Color, winRate: number) => {
-        appState.setWinRateTable(hash, color === "Black" ? winRate : -winRate)
+        appState.setWinRateTable(table => {
+            table[hash] = color === "Black" ? winRate : -winRate
+        })
     }
 
     const runtimeController = createRuntimeController(
-        appState.mintakaRuntime, appState.setMintakaRuntime,
+        appState.setMintakaRuntime,
         setWinRateTable,
         gameController.applyBestMove,
     )
@@ -114,85 +148,75 @@ export function AppContextProvider(props: ParentProps) {
             .map((pos, index) => [pos!, index + 1] as const),
     ))
 
-    const [boardDescribe, setBoardDescribe] = createStore<BoardDescribe>(
-        appState.gameState().boardWorker.describe(),
+    const boardDescribe = createProjection<BoardDescribe>(
+        () => appState.gameState().boardWorker.describe(),
+        initialGameState.boardWorker.describe(),
     )
 
-    const finished = createMemo(() =>
-        boardDescribe.winner !== undefined,
-    )
-
-    createEffect(() => {
-        setBoardDescribe(reconcile(
-            appState.gameState().boardWorker.describe(),
-        ))
-    })
+    const finished = createMemo(() => boardDescribe.winner !== undefined)
 
     setupThemeSync(persistConfig)
 
     setupUrlSync(history, () => appSettings.viewer)
 
-    const continuePlay = async (beforeHash: HashKey, pos: Pos) => {
-        await runtimeController.syncPlay(beforeHash, pos)
+    const continuePlay = async (beforeHash: HashKey, pos: Pos, next: AppGameState) => {
+        try {
+            if (!await runtimeController.syncPlay(beforeHash, pos)) return
 
-        if (finished() || !appSettings.launch) return
+            if (next.boardWorker.describe().winner !== undefined || !latest(() => appSettings.launch)) return
 
-        runtimeController.launch(appState.gameState())
+            runtimeController.launch(next)
+        } catch (error) {
+            console.error(error)
+        }
+    }
+
+    const navigate = (move: () => AppGameState | "illegal") => {
+        const result = move()
+
+        if (result === "illegal") throw new Error("Illegal history navigation")
     }
 
     const gameActions: GameActions = {
         clear: () => {
             gameController.clear()
-            void runtimeController.clear()
+            void runtimeController.clear().catch(console.error)
         },
-        play: (pos) => {
-            if (gameSelectors.boardDescribe.winner !== undefined)
+        play: pos => {
+            const before = gameController.snapshot()
+
+            if (before.boardWorker.describe().winner !== undefined)
                 return
 
-            if (!appState.gameState().boardWorker.isLegalMove(pos))
-                return
+            const next = gameController.play(pos)
 
-            const beforeHash = appState.gameState().boardWorker.hashKey()
+            if (next === "illegal") return
 
-            const playResponse = gameController.play(pos)
-
-            assertOk(playResponse)
-
-            void continuePlay(beforeHash, pos)
+            void continuePlay(before.boardWorker.hashKey(), pos, next)
         },
-        forward: (method) => {
-            const response = gameController.forward(method)
-
-            assertOk(response)
-        },
-        bulkForward: (method) => {
-            const response = gameController.bulkForward(method)
-
-            assertOk(response)
-        },
-        backward: () => {
-            const response = gameController.backward()
-
-            assertOk(response)
-        },
-        bulkBackward: () => {
-            const response = gameController.bulkBackward()
-
-            assertOk(response)
-        },
+        forward: method => navigate(() => gameController.forward(method)),
+        bulkForward: method => navigate(() => gameController.bulkForward(method)),
+        backward: () => navigate(gameController.backward),
+        bulkBackward: () => navigate(gameController.bulkBackward),
         start: () => {
-            runtimeController.launch(appState.gameState())
+            setAppSettings(settings => {
+                settings.launch = true
+                settings.viewer = false
+            })
 
-            setAppSettings("launch", true)
-            setAppSettings("viewer", false)
+            runtimeController.launch(gameController.snapshot())
         },
         pause: () => {
-            setAppSettings("launch", false)
+            setAppSettings(settings => {
+                settings.launch = false
+            })
         },
         abort: () => {
             runtimeController.abort()
 
-            setAppSettings("launch", false)
+            setAppSettings(settings => {
+                settings.launch = false
+            })
         },
     }
 
@@ -200,28 +224,49 @@ export function AppContextProvider(props: ParentProps) {
         loadWorkerRuntime: () => {
             if (!WEB_WORKER_READY) return
 
-            setPersistConfig("selectedProviderType", "worker")
+            setPersistConfig(config => {
+                config.selectedProviderType = "worker"
+            })
 
             runtimeController.loadWorkerRuntime()
         },
         switchServerRuntime: () => {
-            setPersistConfig("selectedProviderType", "server")
+            setPersistConfig(config => {
+                config.selectedProviderType = "server"
+            })
 
             runtimeController.unloadRuntime()
         },
-        loadServerRuntime: () => {
-            if (persistConfig.selectedProviderType !== "server" || persistConfig.serverConfig === undefined) return
+        loadServerRuntime: config => {
+            const serverConfig = snapshot(config)
 
-            runtimeController.tryLoadServerRuntime(unwrap(persistConfig.serverConfig))
+            setPersistConfig(draft => {
+                draft.selectedProviderType = "server"
+                draft.serverConfig = serverConfig
+            })
+
+            runtimeController.tryLoadServerRuntime(serverConfig)
         },
+        cycleTheme: () => setPersistConfig(config => {
+            config.theme = nextTheme(config.theme)
+        }),
+        cycleHistoryDisplay: () => setPersistConfig(config => {
+            config.historyDisplay = nextHistoryDisplay(config.historyDisplay)
+        }),
+        toggleZoomBoard: () => setPersistConfig(config => {
+            config.zoomBoard = !config.zoomBoard
+        }),
         updateConfig: runtimeController.updateConfig,
         restoreDefaultConfig: runtimeController.restoreDefaultConfig,
         resetAppData: () => {
-            setPersistConfig(defaultPersistConfig())
+            setPersistConfig(() => normalizePersistConfig(defaultPersistConfig()))
+
+            setSettingsRevision(revision => revision + 1)
         },
     }
 
     const appSelectors: AppSelectors = {
+        settingsRevision,
         winRateTable: appState.winRateTable,
     }
 
@@ -255,22 +300,26 @@ export function AppContextProvider(props: ParentProps) {
         finished,
     }
 
-    if (!appSettings.viewer) {
-        switch (persistConfig.selectedProviderType) {
-            case "worker": {
-                runtimeController.loadWorkerRuntime()
-                break
+    onSettled(() => {
+        if (!appSettings.viewer) {
+            switch (persistConfig.selectedProviderType) {
+                case "worker": {
+                    runtimeController.loadWorkerRuntime()
+                    break
+                }
+                case "server": {
+                    if (persistConfig.serverConfig !== undefined)
+                        runtimeController.tryLoadServerRuntime(snapshot(persistConfig.serverConfig))
+                    break
+                }
+                default: assertNever(persistConfig.selectedProviderType)
             }
-            case "server": {
-                if (persistConfig.serverConfig !== undefined)
-                    runtimeController.tryLoadServerRuntime(persistConfig.serverConfig)
-                break
-            }
-            default: assertNever(persistConfig.selectedProviderType)
         }
-    }
 
-    return <AppContext.Provider
+        return runtimeController.unloadRuntime
+    })
+
+    return <AppContext
         value={{
             appActions,
             appSelectors,
@@ -280,11 +329,9 @@ export function AppContextProvider(props: ParentProps) {
             gameSelectors,
 
             persistConfig,
-            setPersistConfig,
 
             appSettings,
-            setAppSettings,
-        } as AppContext}
+        }}
         children={props.children}
     />
 }
