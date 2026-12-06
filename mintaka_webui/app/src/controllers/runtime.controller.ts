@@ -1,17 +1,17 @@
-import type {HistoryTree} from "rusty-renju-web/HistoryTree"
+import type { HistoryTree } from "mintaka-provider/HistoryTree"
 import {
     DefaultWorkerConfig,
     MaxWorkerConfig,
     MintakaWorkerProvider
-} from "rusty-renju-web/provider/mintaka.worker.provider"
-import {buildMintakaRuntime, type MintakaRuntimeState} from "rusty-renju-web/mintaka.runtime"
-import {assertNever} from "rusty-renju-web/utils/never"
+} from "mintaka-provider/provider/mintaka.worker.provider"
+import { buildMintakaRuntime, type MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
+import { assertNever } from "mintaka-provider/utils/never"
 import {
     createSession,
     type MintakaServerConfig,
     MintakaServerProvider
-} from "rusty-renju-web/provider/mintaka.server.provider"
-import type {MintakaProvider} from "rusty-renju-web/provider/mintaka.provider"
+} from "mintaka-provider/provider/mintaka.server.provider"
+import type { MintakaProvider } from "mintaka-provider/provider/mintaka.provider"
 import {
     type AppGameState,
     type BestMove,
@@ -22,9 +22,9 @@ import {
     defaultRenjuBoard,
     type HashKey,
     type MaybePos,
-} from "rusty-renju-web/rusty-renju"
-import {type Configs, extractStatics, type MintakaStatics} from "rusty-renju-web/mintaka"
-import {MINTAKA_CONFIG_VERSION} from "rusty-renju-web/config"
+} from "mintaka-provider/rusty-renju"
+import { type Configs, extractStatics, type MintakaStatics } from "mintaka-provider/mintaka"
+import { MINTAKA_CONFIG_VERSION } from "mintaka-provider/config"
 
 interface RuntimeController {
     unloadRuntime: () => void,

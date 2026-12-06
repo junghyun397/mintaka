@@ -20,7 +20,7 @@
   "dependencies": {
     "@solid-primitives/storage": "^5.0.1",
     "@solidjs/web": "^2.0.4",
-    "rusty-renju-web": "workspace:*",
+    "mintaka-provider": "workspace:*",
     "solid-js": "^2.0.4"
   },
   "engines": {

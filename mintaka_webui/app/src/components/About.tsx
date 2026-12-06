@@ -1,5 +1,5 @@
 import { Modal, Section, type ModalControlProps } from "./Modal"
-import { getRustyRenjuVersion } from "rusty-renju-web/rusty-renju"
+import { getRustyRenjuVersion } from "mintaka-provider/rusty-renju"
 import pkg from '../../package.json'
 import { useContext } from "solid-js"
 import { AppContext } from "../context"

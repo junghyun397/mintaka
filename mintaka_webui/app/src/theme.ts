@@ -1,5 +1,5 @@
-import {createEffect, onSettled} from "solid-js"
-import type {PersistConfig, Theme} from "./stores/persist.config"
+import { createEffect, onSettled } from "solid-js"
+import type { PersistConfig, Theme } from "./stores/persist.config"
 
 const removeTheme = () =>
     document.documentElement.removeAttribute("data-theme")

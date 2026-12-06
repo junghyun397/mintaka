@@ -1,5 +1,5 @@
-import {createStore} from "solid-js"
-import type {UrlParams} from "../url"
+import { createStore } from "solid-js"
+import type { UrlParams } from "../url"
 
 export type AppSettings = {
     viewer: boolean,

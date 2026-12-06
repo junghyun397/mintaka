@@ -1,0 +1,19 @@
+{
+  "name": "mintaka-webui-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "pnpm exec biome check",
+    "lint:write": "pnpm exec biome check --write --unsafe",
+    "typecheck": "tsc --noEmit --strict -p mintaka_webui/mintaka/tsconfig.json && tsc --noEmit --strict -p mintaka_webui/app/tsconfig.json",
+    "dev:wasm": "pnpm --filter mintaka-provider run wasm:build && pnpm --filter mintaka-webui run dev",
+    "dev": "pnpm --filter mintaka-webui run dev",
+    "build": "pnpm --filter mintaka-provider run wasm:build && pnpm run typecheck && pnpm --filter mintaka-webui run build",
+    "serve": "pnpm run build && pnpm --filter mintaka-webui run preview"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "pnpm@12.26.0+sha512.5b4e5e08e703dcbc8bfe091e747d1cf70b3449d96da39137b050cb4904f3eaa4ce3cf9e45fb09a3290a64f03d8e8b370f95b90ef9a937fd00fb39f83348345a9"
+}

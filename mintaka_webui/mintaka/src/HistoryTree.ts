@@ -1,4 +1,4 @@
-import type { Color, HashKey, History, MaybePos } from "../wasm/pkg/rusty_renju_wasm"
+import type { Color, HashKey, History, MaybePos } from "../../rusty_renju_wasm"
 
 export type HistoryEntry = {
     hashKey: HashKey,
@@ -45,7 +45,7 @@ export class HistoryTree {
     }
 
     get inBranchHead(): boolean {
-        return this.root != undefined && this.top === 0
+        return this.root !== undefined && this.top === 0
     }
 
     get playerColor(): Color {

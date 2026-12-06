@@ -1,7 +1,7 @@
-import {For, Match, Show, Switch} from "solid-js"
-import {range} from "../utils/array"
-import {type BoardDescribe, INDEX_TO_POS, type MaybePos} from "rusty-renju-web/rusty-renju"
-import {filter} from "../utils/undefined"
+import { For, Match, Show, Switch } from "solid-js"
+import { range } from "../utils/array"
+import { type BoardDescribe, INDEX_TO_POS, type MaybePos } from "mintaka-provider/rusty-renju"
+import { filter } from "../utils/undefined"
 
 export function MiniBoard(props: {
     describe: BoardDescribe,
@@ -10,16 +10,16 @@ export function MiniBoard(props: {
     return <div class="aspect-square size-full rounded-sm bg-[#efb072] p-1">
         <svg
             viewBox="0 0 30 30"
-            class="
-            size-full
-            [&_.black]:fill-black
-            [&_.black+.recent]:fill-white
-            [&_.forbidden]:fill-[#ff0000]
-            [&_.stone]:stroke-gray-500
-            [&_.stone]:stroke-[0.15]
-            [&_.white]:fill-white
-            [&_.white+.recent]:fill-black
-            "
+            class={[
+                "size-full",
+                "[&_.black]:fill-black",
+                "[&_.black+.recent]:fill-white",
+                "[&_.forbidden]:fill-[#ff0000]",
+                "[&_.stone]:stroke-gray-500",
+                "[&_.stone]:stroke-[0.15]",
+                "[&_.white]:fill-white",
+                "[&_.white+.recent]:fill-black",
+            ]}
         >
             <g stroke="black" stroke-linecap="butt" stroke-width="0.08">
                 <For each={range(1, 14)}>{sequence => {

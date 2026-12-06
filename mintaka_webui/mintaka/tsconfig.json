@@ -12,6 +12,7 @@
   },
   "include": [
     "src",
-    "wasm/pkg/**/*.ts"
+    "../mintaka_wasm/**/*.ts",
+    "../rusty_renju_wasm/**/*.ts"
   ]
 }

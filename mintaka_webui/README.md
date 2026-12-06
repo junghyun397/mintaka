@@ -1,6 +1,6 @@
 # mintaka-webui
 
 ```shell
-pnpm run --filter rusty-renju-web requirements
+pnpm run --filter mintaka-provider requirements
 pnpm run serve
 ```

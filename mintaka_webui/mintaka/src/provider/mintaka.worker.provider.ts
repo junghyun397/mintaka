@@ -1,4 +1,4 @@
-import type { Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../wasm/pkg/rusty_renju_wasm"
+import type { Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../../rusty_renju_wasm"
 import type { MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
 import { timeValue } from "../mintaka"
 import { Mutex } from "../utils/mutex"
@@ -121,14 +121,14 @@ export class MintakaWorkerProvider implements MintakaProvider {
                 }
             }
 
-            this.onResponse && this.onResponse(event.data)
+            this.onResponse?.(event.data)
         }
 
         this.worker.onerror = (event) => {
             const error = event.error ?? event.message
             this.stopNodesPolling()
             this.rejectPending(error)
-            this.onResponse && this.onResponse({ type: "Error", content: error })
+            this.onResponse?.({ type: "Error", content: error })
         }
 
         this.postMessage({ type: "init", config, state })
@@ -189,7 +189,7 @@ export class MintakaWorkerProvider implements MintakaProvider {
             if (this.workerControl === undefined)
                 return
 
-            this.onResponse && this.onResponse({ type: "Nodes", content: this.workerControl.global_nodes_in_1k })
+            this.onResponse?.({ type: "Nodes", content: this.workerControl.global_nodes_in_1k })
         }, MintakaWorkerProvider.NodesPollingIntervalMs)
     }
 
