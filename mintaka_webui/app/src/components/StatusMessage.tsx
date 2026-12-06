@@ -1,6 +1,6 @@
 import { useContext } from "solid-js"
 import { AppContext } from "../context"
-import { formatNodes } from "rusty-renju-web/mintaka"
+import { formatNodes } from "mintaka-provider/mintaka"
 import { flatmap } from "../utils/undefined"
 
 export function StatusMessage() {
@@ -40,7 +40,7 @@ export function StatusMessage() {
         return ""
     }
 
-    return <p class="text-sm leading-tight text-base-content/70">
+    return <p class="text-base-content/70 text-sm leading-tight">
         {statusMessage()}
     </p>
 }

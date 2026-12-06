@@ -1,8 +1,8 @@
-import {useContext} from "solid-js"
-import {AppContext} from "../context"
-import {flatmap} from "../utils/undefined"
-import type {HashKey} from "rusty-renju-web/rusty-renju"
-import {useStableSignal} from "../utils/signal"
+import { useContext } from "solid-js"
+import { AppContext } from "../context"
+import { flatmap } from "../utils/undefined"
+import type { HashKey } from "mintaka-provider/rusty-renju"
+import { useStableSignal } from "../utils/signal"
 
 export function RootEvaluationBar() {
     const { gameSelectors } = useContext(AppContext)!
@@ -22,7 +22,7 @@ export function EvaluationBar(props: { hash: HashKey }) {
     )
 
     return <div
-        class={["h-4 overflow-hidden rounded-full border-3 border-base-300 bg-black transition-opacity duration-200 ease-out", {
+        class={["border-base-300 h-4 overflow-hidden rounded-full border-3 bg-black transition-opacity duration-200 ease-out", {
             "opacity-0": winRate() === undefined,
         }]}
     >

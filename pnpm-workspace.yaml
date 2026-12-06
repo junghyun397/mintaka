@@ -1,0 +1,10 @@
+packages:
+  - mintaka_webui/app
+  - mintaka_webui/mintaka
+allowBuilds:
+  esbuild: false
+permissions:
+  '@solidjs/web':
+    skills: false
+  solid-js:
+    skills: false

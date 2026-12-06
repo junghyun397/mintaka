@@ -2,9 +2,9 @@ import { Modal, type ModalControlProps } from "./Modal"
 import { createMemo, Match, Switch, useContext } from "solid-js"
 import { filter } from "../utils/undefined"
 import { AppContext } from "../context"
-import type { HistoryTreeNode } from "rusty-renju-web/HistoryTree"
+import type { HistoryTreeNode } from "mintaka-provider/HistoryTree"
 import { MiniBoard } from "./MiniBoard"
-import { describeHistory, type History } from "rusty-renju-web/rusty-renju"
+import { describeHistory, type History as MoveHistory } from "mintaka-provider/rusty-renju"
 
 export function History(props: ModalControlProps) {
     const { gameSelectors } = useContext(AppContext)!
@@ -45,7 +45,7 @@ function HistoryTreeBoard(props: { node: HistoryTreeNode }) {
     </Switch>
 }
 
-function ShowCurrentHistory(props: { history: History | undefined }) {
+function ShowCurrentHistory(props: { history: MoveHistory | undefined }) {
     return <Switch>
         <Match when={props.history}>{history =>
             <>
@@ -60,11 +60,11 @@ function ShowCurrentHistory(props: { history: History | undefined }) {
 
 function TimelineConnector() {
     return <div class="flex h-5 w-50 max-w-full justify-center">
-        <div class="w-px bg-base-content/20" />
+        <div class="bg-base-content/20 w-px" />
     </div>
 }
 
-function HistoryBoard(props: { history: History }) {
+function HistoryBoard(props: { history: MoveHistory }) {
     const describe = createMemo(() => describeHistory(props.history))
     const last = createMemo(() => props.history.at(-1))
 

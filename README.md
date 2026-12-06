@@ -1,67 +1,34 @@
 # mintaka
-*Try [mintaka WebUI](https://renju.do1ph.in) in your browser.*
 
-(WIP) [mintaka](https://en.wikipedia.org/wiki/Mintaka) is a Renju engine written in Rust, currently in pre-alpha and under active development;
-mintaka features a Principal Variation Search core, a simple evaluation function for now, 
-and plans to integrate an AlphaZero-based value and policy network.
+*Try the live [mintaka WebUI](https://renju.do1ph.in) in your browser.*
 
-## Features
+(WIP) [Mintaka](https://en.wikipedia.org/wiki/Mintaka) is a computer Renju engine that combines rusty-renju, a high-throughput, strictly rule-compliant Renju engine, with an advanced PVS-based tree search core and an AlphaZero-style policy-value network.
 
-- **Core Engine**
-  - Full [Renju-rule](https://www.renju.net/rules/) implementation featuring [strict forbidden move](./documents/renju.md) detection
-  - Advanced tree search algorithm based on [Principal Variation Search](https://en.wikipedia.org/wiki/Principal_variation_search) with a dedicated endgame solver
-  - [Lazy-SMP](https://en.wikipedia.org/wiki/Lazy_SMP) parallel processing for multithreaded search
-  - Hardware acceleration with SIMD (AVX-512, AVX2, SSE2, Neon) and bit-manipulation (BMI2) instructions
+### Kickstart
 
-- **Interfaces**
-  - Web Interface: Solid.js frontend with REST API and Webassembly backend
-  - Protocol Support: [Piskvork(Gomocup)](https://plastovicka.github.io/protocl2en.htm), [Yixin-board](https://github.com/accreator/Yixin-Board) and [GTP](https://www.gnu.org/software/gnugo/gnugo_19.html)-like custom protocol
-  - FFI Bindings: C abi and WebAssembly (JavaScript/TypeScript)
-  - REST api: axum server with session-persistent reload
-
-- **Planned**
-  - [NNUE](https://en.wikipedia.org/wiki/Efficiently_updatable_neural_network) and [AlpaZero](https://en.wikipedia.org/wiki/AlphaZero)-based evaluation with separate networks for black/white pieces
-  - Opening book support for early game cutoff
-
-## Getting Started
-[mintaka WebUI](https://renju.do1ph.in)(WASM) or your native machine:
-
+[mintaka_webui](/mintaka_webui) with [mintaka_server](/mintaka_server)
 ```shell
-cd mintaka_webui
-pnpm install
-pnpm -C rusty_renju_web requirements
-pnpm build
+docker compose -f mintaka_server/compose.yml up --build
+# http://127.0.0.1:8080
 ```
 
+or
+
+[mintaka text protocol](/mintaka_interface)
 ```shell
-docker compose up --build
+cargo run --release -p mintaka_interface --bin mintaka_text_protocol_renju
+# = play h8
+# = igen
 ```
 
-## Project Structure
+### Crates
 
-### rusty-renju
-High-throughput Gomoku/Renju implementation with strict forbidden move detection.
-
-### mintaka
-Principal Variation Search (PVS) based engine core
-
-### mintaka-interface
-Protocol adapters for [Piskvork(Gomocup)](https://plastovicka.github.io/protocl2en.htm), [Yixin-board](https://github.com/accreator/Yixin-Board) and [GTP](https://www.gnu.org/software/gnugo/gnugo_19.html)-like CLI
-
-### mintaka-server
-REST API provider with resource management and TLS
-
-### mintaka-webui
-Solid.js-based web frontend
-
-### mintaka-wasm
-WebAssembly bindings for JavaScript/TypeScript (wasm-bindgen)
-
-### rusty-renju-jni
-Java Native Interface (JNI) bindings
-
-### rusty-renju-image
-Utility library for generating board visualizations
-
-### mintaka-trainer
-(WIP) Parameter optimization and machine learning pipeline for NNUE training
+- **[rusty_renju](/rusty_renju)**. High-throughput Renju implementation with strict forbidden move detection
+- **[mintaka](/mintaka)**. Advanced PVS-based computer Renju engine core
+- **[mintaka_trainer](/mintaka_trainer)**. QAT-enabled policy-value network trainer
+- **[mintaka_arena](/mintaka_arena)**. Distributed testing and benchmarking toolkit
+- **[mintaka_interface](/mintaka_interface)**. stdio interface supporting GTP-like and Piskvork protocols
+- **[mintaka_webui](/mintaka_webui)**. WebUI powered by SolidJS and WASM
+- **[mintaka_server](/mintaka_server)**. Axum-based HTTP server for the WebUI and [GomokuBot](https://github.com/junghyun397/Gomokubot)
+- **[rusty_renju_wasm](/rusty_renju_wasm)**, **[mintaka_wasm](/mintaka_wasm)**. TypeScript–WASM bindings
+- **[rusty_renju_c](/rusty_renju_c)**, **[mintaka_image](/mintaka_image)**. C foreign function interface bindings

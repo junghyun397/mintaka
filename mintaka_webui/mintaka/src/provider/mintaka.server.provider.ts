@@ -1,9 +1,9 @@
-import { MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
+import type { MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
 import type {
     BestMove, Command, CommandResult, Config,
     CreateSessionRequest, CreateSessionResponse, GameState, HashKey,
     Health, LaunchSessionRequest, Response as MintakaResponse, SearchObjective, Timer,
-} from "../../wasm/pkg/rusty_renju_wasm"
+} from "../../../rusty_renju_wasm"
 import { SERVER_PROTOCOL } from "../config"
 import type { Configs } from "../mintaka"
 
@@ -235,12 +235,12 @@ export class MintakaServerProvider implements MintakaProvider {
             }
 
             eventSource.addEventListener("Response", (event) => {
-                this.onResponse && this.onResponse(JSON.parse(event.data) as MintakaResponse)
+                this.onResponse?.(JSON.parse(event.data) as MintakaResponse)
             })
 
             eventSource.addEventListener("BestMove", (event) => {
                 eventSource.close()
-                this.onResponse && this.onResponse({ type: "BestMove", content: JSON.parse(event.data) as BestMove })
+                this.onResponse?.({ type: "BestMove", content: JSON.parse(event.data) as BestMove })
 
                 if (this.stream === eventSource)
                     this.stream = undefined
@@ -270,7 +270,7 @@ export class MintakaServerProvider implements MintakaProvider {
     }
 
     private onError = (error: unknown) => {
-        this.onResponse && this.onResponse({ type: "Error", content: error })
+        this.onResponse?.({ type: "Error", content: error })
     }
 }
 

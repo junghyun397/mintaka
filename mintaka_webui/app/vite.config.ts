@@ -1,4 +1,4 @@
-import {defineConfig} from 'vite'
+import { defineConfig } from 'vite'
 import solidPlugin from '@solidjs/vite-plugin'
 import tailwindcss from "@tailwindcss/vite"
 

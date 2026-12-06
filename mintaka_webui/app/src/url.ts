@@ -1,5 +1,5 @@
-import {type History, historyToString, parseHistory} from "rusty-renju-web/rusty-renju"
-import {type Accessor, createEffect} from "solid-js"
+import { type History, historyToString, parseHistory } from "mintaka-provider/rusty-renju"
+import { type Accessor, createEffect } from "solid-js"
 
 export type UrlParams = {
     readonly moves: History | undefined,

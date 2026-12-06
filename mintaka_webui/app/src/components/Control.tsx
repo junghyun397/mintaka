@@ -1,5 +1,5 @@
-import {createSignal, Match, Show, Switch, useContext} from "solid-js"
-import {AppContext} from "../context"
+import { createSignal, Match, Show, Switch, useContext } from "solid-js"
+import { AppContext } from "../context"
 import {
     IconArrowUturnRight,
     IconBars3,
@@ -20,13 +20,13 @@ import {
     IconSun,
     IconThemeAuto,
 } from "./icons"
-import {About} from "./About"
-import {Portal} from "@solidjs/web"
-import {History} from "./History"
-import {Dashboard} from "./Dashboard"
+import { About } from "./About"
+import { Portal } from "@solidjs/web"
+import { History } from "./History"
+import { Dashboard } from "./Dashboard"
 
 export function Control() {
-    return <div class="flex gap-2 rounded-box bg-base-100 p-2 max-xs:gap-1 max-xs:p-1">
+    return <div class="rounded-box bg-base-100 flex gap-2 p-2 max-xs:gap-1 max-xs:p-1">
         <ConfigButton />
         <ControlButtons />
         <DashboardButton />
@@ -39,6 +39,7 @@ function ControlButtons() {
     return <>
         <Show when={gameSelectors.history().length === 0 && gameSelectors.historyTree().forwardable} fallback={
             <button
+                type="button"
                 title="Undo all moves"
                 class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().backwardable }]}
                 onClick={gameActions.bulkBackward}
@@ -47,6 +48,7 @@ function ControlButtons() {
             </button>
         }>
             <button
+                type="button"
                 title="Clear"
                 class="btn btn-square"
                 onClick={gameActions.clear}
@@ -55,6 +57,7 @@ function ControlButtons() {
             </button>
         </Show>
         <button
+            type="button"
             title="Undo"
             class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().backwardable }]}
             onClick={gameActions.backward}
@@ -63,6 +66,7 @@ function ControlButtons() {
         </button>
         <Switch fallback={
             <button
+                type="button"
                 title="Paused"
                 class="btn btn-disabled btn-square"
             >
@@ -71,6 +75,7 @@ function ControlButtons() {
         }>
             <Match when={runtimeSelectors.inComputing()}>
                 <button
+                    type="button"
                     title="Abort"
                     class="btn btn-square animate-pulse"
                     onClick={gameActions.abort}
@@ -80,6 +85,7 @@ function ControlButtons() {
             </Match>
             <Match when={appSettings.launch && runtimeSelectors.isReady()}>
                 <button
+                    type="button"
                     title="Pause"
                     class="btn btn-square"
                     onClick={gameActions.pause}
@@ -89,6 +95,7 @@ function ControlButtons() {
             </Match>
             <Match when={!appSettings.launch && runtimeSelectors.isReady()}>
                 <button
+                    type="button"
                     title="Start"
                     class="btn btn-square"
                     onClick={gameActions.start}
@@ -99,6 +106,7 @@ function ControlButtons() {
         </Switch>
         <Show when={gameSelectors.historyTree().inBranchHead} fallback={
             <button
+                type="button"
                 title="Redo"
                 class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().forwardable }]}
                 onClick={[gameActions.forward, "continue"]}
@@ -107,15 +115,17 @@ function ControlButtons() {
             </button>
         }>
             <div class="dropdown dropdown-center dropdown-top">
-                <div
+                <button
+                    type="button"
                     title="Redo options"
-                    tabindex="0" role="button" class="btn btn-square"
+                    tabindex="0" class="btn btn-square"
                 >
                     <IconGitBranch />
-                </div>
-                <ul tabindex="-1" class="menu dropdown-content z-1 gap-2 rounded-box bg-base-100 max-xs:gap-1 max-xs:p-1">
+                </button>
+                <ul tabindex="-1" class="menu dropdown-content rounded-box bg-base-100 z-1 gap-2 max-xs:gap-1 max-xs:p-1">
                     <li>
                         <button
+                            type="button"
                             title="Continue as previous move"
                             class="btn btn-square"
                             onClick={[gameActions.forward, "return"]}
@@ -125,6 +135,7 @@ function ControlButtons() {
                     </li>
                     <li>
                         <button
+                            type="button"
                             title="Continue as recent move"
                             class="btn btn-square"
                             onClick={[gameActions.forward, "continue"]}
@@ -136,6 +147,7 @@ function ControlButtons() {
             </div>
         </Show>
         <button
+            type="button"
             title="Redo all moves"
             class={["btn btn-square", { "btn-disabled": !gameSelectors.historyTree().bulkForwardable }]}
             onClick={[gameActions.bulkForward, "continue"]}
@@ -150,6 +162,7 @@ function DashboardButton() {
 
     return <>
         <button
+            type="button"
             title="Settings"
             class="btn btn-square"
             onClick={() => setOpenDashboard(true)}
@@ -175,15 +188,17 @@ function ConfigButton() {
     const [openAbout, setOpenAbout] = createSignal(false)
 
     return <div class="dropdown dropdown-center dropdown-top">
-        <div
+        <button
+            type="button"
             title="Options"
-            tabindex="0" role="button" class="btn btn-square"
+            tabindex="0" class="btn btn-square"
         >
             <IconBars3 />
-        </div>
-        <ul tabindex="-1" class="menu dropdown-content z-1 gap-2 rounded-box bg-base-100 p-2 max-xs:gap-1 max-xs:p-1">
+        </button>
+        <ul tabindex="-1" class="menu dropdown-content rounded-box bg-base-100 z-1 gap-2 p-2 max-xs:gap-1 max-xs:p-1">
             <li>
                 <button
+                    type="button"
                     title="About"
                     class="btn btn-square"
                     onClick={() => setOpenAbout(true)}
@@ -196,6 +211,7 @@ function ConfigButton() {
             </li>
             <li>
                 <button
+                    type="button"
                     title="History"
                     class="btn btn-square"
                     onClick={() => setOpenBranch(true)}
@@ -208,6 +224,7 @@ function ConfigButton() {
             </li>
             <li>
                 <button
+                    type="button"
                     title="Theme"
                     class="btn btn-square"
                     onClick={cycleTheme}
@@ -221,6 +238,7 @@ function ConfigButton() {
             </li>
             <li>
                 <button
+                    type="button"
                     title="Markers"
                     class="btn btn-square"
                     onClick={cycleHistoryDisplay}
@@ -261,6 +279,7 @@ function ConfigButton() {
             </li>
             <li class="block zoom:hidden">
                 <button
+                    type="button"
                     title="Zoom board"
                     class="btn btn-square"
                     onClick={toggleZoomBoard}

@@ -1,5 +1,5 @@
-import {createEffect, type Element, type ParentProps} from "solid-js"
-import {IconXMark} from "./icons"
+import { createEffect, type Element, type ParentProps } from "solid-js"
+import { IconXMark } from "./icons"
 
 export type ModalControlProps = {
     open: boolean,
@@ -27,21 +27,21 @@ export function Modal(props: ParentProps & ModalControlProps & {
         class="modal"
         onClose={props.onClose}
     >
-        <div class="modal-box flex max-h-[calc(100dvh-10rem)] max-w-md flex-col bg-base-200 p-0">
+        <div class="modal-box bg-base-200 flex max-h-[calc(100dvh-10rem)] max-w-md flex-col p-0">
             <div class="flex items-center justify-between px-4 py-3">
                 <h1 class="text font-bold">{props.title}</h1>
                 <form method="dialog" class="flex items-center">
-                    <button class="btn btn-square p-0.5 btn-primary btn-xs">
+                    <button type="submit" class="btn btn-square btn-primary btn-xs p-0.5">
                         <IconXMark />
                     </button>
                 </form>
             </div>
-            <div class="border-t border-base-content/10" />
+            <div class="border-base-content/10 border-t" />
             <div class="flex min-h-0 flex-1 overflow-y-auto p-4">
                 {props.children}
             </div>
         </div>
-        <form method="dialog" class="modal-backdrop"><button /></form>
+        <form method="dialog" class="modal-backdrop"><button type="submit" /></form>
     </dialog>
 }
 

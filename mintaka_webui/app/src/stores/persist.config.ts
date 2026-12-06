@@ -1,8 +1,8 @@
-import type {MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
-import type {MintakaProviderType} from "rusty-renju-web/provider/mintaka.provider"
-import {createStore, onCleanup} from "solid-js"
-import {makePersisted} from "@solid-primitives/storage"
-import {PERSIST_CONFIG_VERSION, WEB_WORKER_READY} from "rusty-renju-web/config"
+import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
+import type { MintakaProviderType } from "mintaka-provider/provider/mintaka.provider"
+import { createStore, onCleanup } from "solid-js"
+import { makePersisted } from "@solid-primitives/storage"
+import { PERSIST_CONFIG_VERSION, WEB_WORKER_READY } from "mintaka-provider/config"
 
 const Themes = ["system", "dark", "light"] as const
 

@@ -10,7 +10,7 @@ import {
     snapshot,
     type Store
 } from "solid-js"
-import type {ForwardMethod, HistoryTree} from "rusty-renju-web/HistoryTree"
+import type { ForwardMethod, HistoryTree } from "mintaka-provider/HistoryTree"
 import {
     createPersistConfigStore,
     defaultPersistConfig,
@@ -19,13 +19,13 @@ import {
     normalizePersistConfig,
     type PersistConfig
 } from "./stores/persist.config"
-import {type AppSettings, createAppSettingsStore} from "./stores/app.settings"
-import {createGameController} from "./controllers/game.controller"
-import {createRuntimeController, type MintakaRuntimeType} from "./controllers/runtime.controller"
-import {createAppState} from "./stores/app.state"
-import type {MintakaRuntimeState} from "rusty-renju-web/mintaka.runtime"
-import {filter, flatmap} from "./utils/undefined"
-import {parseUrlParams, setupUrlSync} from "./url"
+import { type AppSettings, createAppSettingsStore } from "./stores/app.settings"
+import { createGameController } from "./controllers/game.controller"
+import { createRuntimeController, type MintakaRuntimeType } from "./controllers/runtime.controller"
+import { createAppState } from "./stores/app.state"
+import type { MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
+import { filter, flatmap } from "./utils/undefined"
+import { parseUrlParams, setupUrlSync } from "./url"
 import {
     type AppGameState,
     type BoardDescribe,
@@ -36,12 +36,12 @@ import {
     type HashKey,
     type History,
     type Pos
-} from "rusty-renju-web/rusty-renju"
-import {setupThemeSync} from "./theme"
-import {assertNever} from "rusty-renju-web/utils/never"
-import type {Configs, MintakaStatics} from "rusty-renju-web/mintaka"
-import type {MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
-import {WEB_WORKER_READY} from "rusty-renju-web/config"
+} from "mintaka-provider/rusty-renju"
+import { setupThemeSync } from "./theme"
+import { assertNever } from "mintaka-provider/utils/never"
+import type { Configs, MintakaStatics } from "mintaka-provider/mintaka"
+import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
+import { WEB_WORKER_READY } from "mintaka-provider/config"
 
 interface AppActions {
     readonly loadWorkerRuntime: () => void,

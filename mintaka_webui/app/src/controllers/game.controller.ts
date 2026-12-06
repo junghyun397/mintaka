@@ -1,4 +1,4 @@
-import type {ForwardMethod, HistoryTree} from "rusty-renju-web/HistoryTree"
+import type { ForwardMethod, HistoryTree } from "mintaka-provider/HistoryTree"
 import {
     type AppGameState,
     type BestMove,
@@ -6,7 +6,7 @@ import {
     emptyAppGameState,
     type HashKey,
     type Pos
-} from "rusty-renju-web/rusty-renju"
+} from "mintaka-provider/rusty-renju"
 
 interface GameController {
     snapshot: () => AppGameState,

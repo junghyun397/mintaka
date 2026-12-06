@@ -1,11 +1,11 @@
-import {AppContext} from "../context"
-import {createMemo, createSignal, isPending, latest, Loading, Match, Show, snapshot, Switch, useContext} from "solid-js"
-import type {Config, TimeUnit, TimeValue} from "rusty-renju-web/rusty-renju"
-import {flatmap} from "../utils/undefined"
-import {SERVER_PROTOCOL, SERVER_URL, WEB_WORKER_READY} from "rusty-renju-web/config"
-import {formatNodes, nps, timeValue, timeValueInUnit, updateTimeUnit} from "rusty-renju-web/mintaka"
-import {checkHealth, type MintakaServerConfig} from "rusty-renju-web/provider/mintaka.server.provider"
-import {Modal, type ModalControlProps} from "./Modal"
+import { AppContext } from "../context"
+import { createMemo, createSignal, isPending, latest, Loading, Match, Show, snapshot, Switch, useContext } from "solid-js"
+import type { Config, TimeUnit, TimeValue } from "mintaka-provider/rusty-renju"
+import { flatmap } from "../utils/undefined"
+import { SERVER_PROTOCOL, SERVER_URL, WEB_WORKER_READY } from "mintaka-provider/config"
+import { formatNodes, nps, timeValue, timeValueInUnit, updateTimeUnit } from "mintaka-provider/mintaka"
+import { checkHealth, type MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
+import { Modal, type ModalControlProps } from "./Modal"
 
 export function Dashboard(props: ModalControlProps) {
     const { runtimeSelectors } = useContext(AppContext)!
@@ -159,6 +159,7 @@ function ServerConfigSections() {
         <Switch>
             <Match when={runtimeSelectors.runtimeType() === "loading"}>
                 <button
+                    type="button"
                     class="btn btn-disabled btn-success"
                 >
                     <span class="loading loading-spinner" />Connecting
@@ -166,6 +167,7 @@ function ServerConfigSections() {
             </Match>
             <Match when={runtimeSelectors.runtimeType() === "ready"}>
                 <button
+                    type="button"
                     class="btn btn-error"
                     onClick={appActions.switchServerRuntime}
                 >
@@ -173,7 +175,7 @@ function ServerConfigSections() {
                 </button>
             </Match>
             <Match when={runtimeSelectors.runtimeType() === undefined}>
-                <Loading fallback={<button class="btn" disabled>Checking server…</button>}>
+                <Loading fallback={<button type="button" class="btn" disabled>Checking server…</button>}>
                     <ServerConnectButton
                         config={serverConfig()}
                         pending={isPending(serverConfig)}
@@ -191,6 +193,7 @@ function ServerConnectButton(props: {
     onConnect: (config: MintakaServerConfig) => void,
 }) {
     return <button
+        type="button"
         class={["btn", { "btn-success": props.config !== undefined && !props.pending }]}
         disabled={props.config === undefined || props.pending}
         onClick={() => {
@@ -340,12 +343,14 @@ function DataSections() {
     return <div class="flex flex-col gap-2">
         <h3 class="text-lg">Data Controls</h3>
         <button
+            type="button"
             class="btn btn-accent"
             onClick={appActions.restoreDefaultConfig}
         >
             Restore Default Config
         </button>
         <button
+            type="button"
             class="btn btn-error"
             onClick={appActions.resetAppData}
         >

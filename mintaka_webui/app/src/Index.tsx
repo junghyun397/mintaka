@@ -1,8 +1,8 @@
 /* @refresh reload */
 import './index.css'
-import {render} from '@solidjs/web'
-import {App} from "./App"
-import {initRustyRenju} from "rusty-renju-web/rusty-renju"
+import { render } from '@solidjs/web'
+import { App } from "./App"
+import { initRustyRenju } from "mintaka-provider/rusty-renju"
 
 await initRustyRenju()
 

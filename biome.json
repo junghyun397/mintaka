@@ -1,0 +1,60 @@
+{
+    "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+    "files": {
+        "includes": [
+            "mintaka_webui/app/src/**/*.{js,jsx,ts,tsx}",
+            "mintaka_webui/app/vite.config.ts",
+            "mintaka_webui/mintaka/src/**/*.{js,jsx,ts,tsx}",
+            "!!mintaka_webui/app/dist",
+            "!!mintaka_webui/mintaka_wasm",
+            "!!mintaka_webui/rusty_renju_wasm"
+        ]
+    },
+    "formatter": {
+        "includes": ["**", "**/*.{jsx,tsx}"],
+        "indentStyle": "space",
+        "indentWidth": 4,
+        "lineWidth": 120,
+        "lineEnding": "lf",
+        "trailingNewline": true
+    },
+    "javascript": {
+        "formatter": {
+            "quoteStyle": "double",
+            "jsxQuoteStyle": "double",
+            "quoteProperties": "preserve",
+            "bracketSpacing": true,
+            "bracketSameLine": false,
+            "expand": "auto",
+            "semicolons": "asNeeded",
+            "trailingCommas": "all"
+        }
+    },
+    "linter": {
+        "rules": {
+            "a11y": {
+                "noSvgWithoutTitle": "off"
+            },
+            "style": {
+                "noNonNullAssertion": "off",
+                "useTemplate": "off"
+            },
+            "nursery": {
+                "noTailwindConflictingClasses": "error",
+                "useControlLabel": "off",
+                "useTailwindSortedClasses": "error"
+            }
+        }
+    },
+    "assist": {
+        "actions": {
+            "source": {
+                "noDuplicateClasses": "on",
+                "organizeImports": "off"
+            }
+        }
+    },
+    "tailwind": {
+        "stylesheet": "./mintaka_webui/app/src/index.css"
+    }
+}
