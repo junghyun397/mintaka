@@ -1,8 +1,8 @@
+import type { HashKey } from "mintaka-provider/rusty-renju"
 import { useContext } from "solid-js"
 import { AppContext } from "../context"
-import { flatmap } from "../utils/undefined"
-import type { HashKey } from "mintaka-provider/rusty-renju"
 import { useStableSignal } from "../utils/signal"
+import { flatmap } from "../utils/undefined"
 
 export function RootEvaluationBar() {
     const { gameSelectors } = useContext(AppContext)!

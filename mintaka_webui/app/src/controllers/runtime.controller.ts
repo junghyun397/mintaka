@@ -1,30 +1,15 @@
-import type { HistoryTree } from "mintaka-provider/HistoryTree"
-import {
-    DefaultWorkerConfig,
-    MaxWorkerConfig,
-    MintakaWorkerProvider
-} from "mintaka-provider/provider/mintaka.worker.provider"
-import { buildMintakaRuntime, type MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
-import { assertNever } from "mintaka-provider/utils/never"
-import {
-    createSession,
-    type MintakaServerConfig,
-    MintakaServerProvider
-} from "mintaka-provider/provider/mintaka.server.provider"
-import type { MintakaProvider } from "mintaka-provider/provider/mintaka.provider"
-import {
-    type AppGameState,
-    type BestMove,
-    calculateWinRate,
-    type Color,
-    type CommandResult,
-    type Config,
-    defaultRenjuBoard,
-    type HashKey,
-    type MaybePos,
-} from "mintaka-provider/rusty-renju"
-import { type Configs, extractStatics, type MintakaStatics } from "mintaka-provider/mintaka"
 import { MINTAKA_CONFIG_VERSION } from "mintaka-provider/config"
+import type { HistoryTree } from "mintaka-provider/HistoryTree"
+import { type Configs, extractStatics, type MintakaStatics } from "mintaka-provider/mintaka"
+import { buildMintakaRuntime, type MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
+import type { MintakaProvider } from "mintaka-provider/provider/mintaka.provider"
+import {createSession, type MintakaServerConfig, MintakaServerProvider } from "mintaka-provider/provider/mintaka.server.provider"
+import {DefaultWorkerConfig, MaxWorkerConfig, MintakaWorkerProvider } from "mintaka-provider/provider/mintaka.worker.provider"
+import {
+    type AppGameState, type BestMove, type Color, type CommandResult, type Config, calculateWinRate, defaultRenjuBoard,
+    type HashKey, type MaybePos,
+} from "mintaka-provider/rusty-renju"
+import { assertNever } from "mintaka-provider/utils/never"
 
 interface RuntimeController {
     unloadRuntime: () => void,

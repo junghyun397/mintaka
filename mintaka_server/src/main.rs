@@ -122,9 +122,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut api = Router::new()
         .route("/status", get(rest::status))
         .route("/sessions", post(rest::new_session))
-        .nest("/sessions", session_routes
-            .merge(session_destroy_route)
-            .merge(session_stream_routes)
+        .nest("/sessions",
+            session_routes
+                .merge(session_destroy_route)
+                .merge(session_stream_routes)
         )
         .layer(CorsLayer::very_permissive())
         .layer(

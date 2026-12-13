@@ -1,10 +1,12 @@
-import { AppContext } from "../context"
-import { createMemo, createSignal, isPending, latest, Loading, Match, Show, snapshot, Switch, useContext } from "solid-js"
-import type { Config, TimeUnit, TimeValue } from "mintaka-provider/rusty-renju"
-import { flatmap } from "../utils/undefined"
 import { SERVER_PROTOCOL, SERVER_URL, WEB_WORKER_READY } from "mintaka-provider/config"
 import { formatNodes, nps, timeValue, timeValueInUnit, updateTimeUnit } from "mintaka-provider/mintaka"
 import { checkHealth, type MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
+import type { Config, TimeUnit, TimeValue } from "mintaka-provider/rusty-renju"
+import {
+    createMemo, createSignal, isPending, Loading, latest, Match, Show, Switch, snapshot, useContext,
+} from "solid-js"
+import { AppContext } from "../context"
+import { flatmap } from "../utils/undefined"
 import { Modal, type ModalControlProps } from "./Modal"
 
 export function Dashboard(props: ModalControlProps) {

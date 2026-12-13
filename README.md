@@ -8,8 +8,8 @@
 
 [mintaka_webui](/mintaka_webui) with [mintaka_server](/mintaka_server)
 ```shell
-docker compose -f mintaka_server/compose.yml up --build
-# http://127.0.0.1:8080
+docker compose up --build
+# http://localhost:8085
 ```
 
 or

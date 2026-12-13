@@ -1,10 +1,10 @@
-import { Modal, type ModalControlProps } from "./Modal"
-import { createMemo, Match, Switch, useContext } from "solid-js"
-import { filter } from "../utils/undefined"
-import { AppContext } from "../context"
 import type { HistoryTreeNode } from "mintaka-provider/HistoryTree"
-import { MiniBoard } from "./MiniBoard"
 import { describeHistory, type History as MoveHistory } from "mintaka-provider/rusty-renju"
+import { createMemo, Match, Switch, useContext } from "solid-js"
+import { AppContext } from "../context"
+import { filter } from "../utils/undefined"
+import { MiniBoard } from "./MiniBoard"
+import { Modal, type ModalControlProps } from "./Modal"
 
 export function History(props: ModalControlProps) {
     const { gameSelectors } = useContext(AppContext)!

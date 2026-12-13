@@ -1,6 +1,6 @@
 packages:
   - mintaka_webui/app
-  - mintaka_webui/mintaka
+  - mintaka_webui/mintaka_provider
 allowBuilds:
   esbuild: false
 permissions:

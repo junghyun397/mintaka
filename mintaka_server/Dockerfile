@@ -22,7 +22,6 @@ RUN apk --no-cache add curl
 WORKDIR /var/lib/mintaka
 
 COPY --from=builder /tmp/mintaka_server /usr/local/bin/mintaka_server
-COPY mintaka_webui mintaka_webui
 
 RUN mkdir -p /var/lib/mintaka/sessions \
     && chown -R 10001:10001 /var/lib/mintaka

@@ -1,0 +1,15 @@
+{
+  "name": "mintaka-provider",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./HistoryTree": "./src/HistoryTree.ts",
+    "./config": "./src/config.ts",
+    "./mintaka": "./src/mintaka.ts",
+    "./mintaka.runtime": "./src/mintaka.runtime.ts",
+    "./provider/*": "./src/provider/*.ts",
+    "./rusty-renju": "./src/rusty-renju.ts",
+    "./utils/*": "./src/utils/*.ts"
+  }
+}

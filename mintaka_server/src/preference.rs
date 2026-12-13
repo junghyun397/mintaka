@@ -27,9 +27,9 @@ pub struct Preference {
 #[derive(FromArgs)]
 #[argh(description = "mintaka web API provider", help_triggers("-h", "--help"))]
 struct Args {
-    #[argh(switch, description = "serve the web UI [env: WEBUI]")]
+    #[argh(option, description = "serve web UI [env: WEBUI]")]
     webui: Option<bool>,
-    #[argh(switch, description = "open the web UI in a browser")]
+    #[argh(switch, description = "open web UI in a browser")]
     open_webui: bool,
     #[argh(option, short = 'a', description = "listen address [env: ADDRESS]")]
     address: Option<String>,

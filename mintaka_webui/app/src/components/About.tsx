@@ -1,8 +1,8 @@
-import { Modal, Section, type ModalControlProps } from "./Modal"
 import { getRustyRenjuVersion } from "mintaka-provider/rusty-renju"
-import pkg from '../../package.json'
 import { useContext } from "solid-js"
+import pkg from '../../package.json'
 import { AppContext } from "../context"
+import { Modal, type ModalControlProps, Section } from "./Modal"
 
 export function About(props: ModalControlProps) {
     const { runtimeSelectors } = useContext(AppContext)!

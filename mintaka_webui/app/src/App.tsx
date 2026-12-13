@@ -1,12 +1,12 @@
 import { useContext } from "solid-js"
-import { AppContext, AppContextProvider } from "./context"
 import { Board } from "./components/Board"
 import { Control } from "./components/Control"
 import { RootEvaluationBar } from "./components/EvaluationBar"
 import { StatusMessage } from "./components/StatusMessage"
+import { AppContext, AppContextProvider } from "./context"
 
-export function App() {
-    return <AppContextProvider>
+export function App(props: { serverReady: boolean }) {
+    return <AppContextProvider serverReady={props.serverReady}>
         <AppLayout />
     </AppContextProvider>
 }

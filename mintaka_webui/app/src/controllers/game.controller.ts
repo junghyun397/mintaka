@@ -1,11 +1,6 @@
 import type { ForwardMethod, HistoryTree } from "mintaka-provider/HistoryTree"
 import {
-    type AppGameState,
-    type BestMove,
-    buildGameStateFromHistorySource,
-    emptyAppGameState,
-    type HashKey,
-    type Pos
+    type AppGameState, type BestMove, buildGameStateFromHistorySource, emptyAppGameState, type HashKey, type Pos,
 } from "mintaka-provider/rusty-renju"
 
 interface GameController {

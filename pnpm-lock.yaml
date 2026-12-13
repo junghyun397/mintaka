@@ -202,7 +202,7 @@ importers:
         version: 2.0.4(solid-js@2.0.4)
       mintaka-provider:
         specifier: workspace:*
-        version: link:../mintaka
+        version: link:../mintaka_provider
       solid-js:
         specifier: ^2.0.4
         version: 2.0.4
@@ -226,7 +226,7 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
 
-  mintaka_webui/mintaka: {}
+  mintaka_webui/mintaka_provider: {}
 
 packages:
 

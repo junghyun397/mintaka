@@ -1,47 +1,27 @@
-import {
-    type Accessor,
-    createContext,
-    createMemo,
-    createProjection,
-    createSignal,
-    latest,
-    onSettled,
-    type ParentProps,
-    snapshot,
-    type Store
-} from "solid-js"
+import { WEB_WORKER_READY } from "mintaka-provider/config"
 import type { ForwardMethod, HistoryTree } from "mintaka-provider/HistoryTree"
+import type { Configs, MintakaStatics } from "mintaka-provider/mintaka"
+import type { MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
+import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
 import {
-    createPersistConfigStore,
-    defaultPersistConfig,
-    nextHistoryDisplay,
-    nextTheme,
-    normalizePersistConfig,
-    type PersistConfig
-} from "./stores/persist.config"
-import { type AppSettings, createAppSettingsStore } from "./stores/app.settings"
+    type AppGameState, type BoardDescribe, buildGameStateFromHistorySource, type Color, type Config, emptyAppGameState,
+    type HashKey, type History, type Pos,
+} from "mintaka-provider/rusty-renju"
+import { assertNever } from "mintaka-provider/utils/never"
+import { type Accessor, createContext, createMemo, createProjection, createSignal, latest, onSettled, type ParentProps,
+    type Store, snapshot,
+} from "solid-js"
 import { createGameController } from "./controllers/game.controller"
 import { createRuntimeController, type MintakaRuntimeType } from "./controllers/runtime.controller"
+import { type AppSettings, createAppSettingsStore } from "./stores/app.settings"
 import { createAppState } from "./stores/app.state"
-import type { MintakaRuntimeState } from "mintaka-provider/mintaka.runtime"
-import { filter, flatmap } from "./utils/undefined"
-import { parseUrlParams, setupUrlSync } from "./url"
 import {
-    type AppGameState,
-    type BoardDescribe,
-    buildGameStateFromHistorySource,
-    type Color,
-    type Config,
-    emptyAppGameState,
-    type HashKey,
-    type History,
-    type Pos
-} from "mintaka-provider/rusty-renju"
+    createPersistConfigStore, defaultPersistConfig, nextHistoryDisplay, nextTheme, normalizePersistConfig,
+    type PersistConfig,
+} from "./stores/persist.config"
 import { setupThemeSync } from "./theme"
-import { assertNever } from "mintaka-provider/utils/never"
-import type { Configs, MintakaStatics } from "mintaka-provider/mintaka"
-import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
-import { WEB_WORKER_READY } from "mintaka-provider/config"
+import { parseUrlParams, setupUrlSync } from "./url"
+import { filter, flatmap } from "./utils/undefined"
 
 interface AppActions {
     readonly loadWorkerRuntime: () => void,
@@ -105,7 +85,7 @@ type AppContext = {
 
 export const AppContext = createContext<AppContext>()
 
-export function AppContextProvider(props: ParentProps) {
+export function AppContextProvider(props: ParentProps<{ serverReady: boolean }>) {
     const initialUrlParam = parseUrlParams()
 
     const initialGameState =
@@ -120,7 +100,9 @@ export function AppContextProvider(props: ParentProps) {
 
     const [settingsRevision, setSettingsRevision] = createSignal(0)
 
-    const [persistConfig, setPersistConfig] = createPersistConfigStore()
+    const serverReady = props.serverReady
+
+    const [persistConfig, setPersistConfig] = createPersistConfigStore(serverReady)
 
     const gameController = createGameController(initialGameState, appState.setGameState)
 
@@ -259,7 +241,7 @@ export function AppContextProvider(props: ParentProps) {
         updateConfig: runtimeController.updateConfig,
         restoreDefaultConfig: runtimeController.restoreDefaultConfig,
         resetAppData: () => {
-            setPersistConfig(() => normalizePersistConfig(defaultPersistConfig()))
+            setPersistConfig(() => normalizePersistConfig(defaultPersistConfig(serverReady)))
 
             setSettingsRevision(revision => revision + 1)
         },

@@ -1,8 +1,8 @@
-import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
-import type { MintakaProviderType } from "mintaka-provider/provider/mintaka.provider"
-import { createStore, onCleanup } from "solid-js"
 import { makePersisted } from "@solid-primitives/storage"
 import { PERSIST_CONFIG_VERSION, WEB_WORKER_READY } from "mintaka-provider/config"
+import type { MintakaProviderType } from "mintaka-provider/provider/mintaka.provider"
+import type { MintakaServerConfig } from "mintaka-provider/provider/mintaka.server.provider"
+import { createStore, onCleanup } from "solid-js"
 
 const Themes = ["system", "dark", "light"] as const
 
@@ -28,9 +28,9 @@ export type PersistConfig = {
     historyDisplay: HistoryDisplay,
 }
 
-export function defaultPersistConfig(): PersistConfig {
+export function defaultPersistConfig(serverOrigin: boolean): PersistConfig {
     return {
-        selectedProviderType: "worker",
+        selectedProviderType: serverOrigin ? "server" : "worker",
         serverConfig: undefined,
         theme: "system",
         zoomBoard: false,
@@ -47,12 +47,12 @@ export function normalizePersistConfig(config: PersistConfig): PersistConfig {
     }
 }
 
-export function createPersistConfigStore() {
-    const [persistConfig, setPersistConfig, , dispose] = makePersisted(
-        createStore(normalizePersistConfig(defaultPersistConfig())),
+export function createPersistConfigStore(serverOrigin: boolean) {
+    const [persistConfig, setPersistConfig, _, dispose] = makePersisted(
+        createStore(normalizePersistConfig(defaultPersistConfig(serverOrigin))),
         {
             name: "persist-config-" + PERSIST_CONFIG_VERSION,
-            deserialize: value => normalizePersistConfig({ ...defaultPersistConfig(), ...JSON.parse(value) }),
+            deserialize: value => normalizePersistConfig({ ...defaultPersistConfig(serverOrigin), ...JSON.parse(value) }),
         },
     )
 

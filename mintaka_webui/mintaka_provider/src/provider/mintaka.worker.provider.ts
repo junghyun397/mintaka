@@ -1,7 +1,7 @@
-import type { Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../../rusty_renju_wasm"
-import type { MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
+import type {Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../../rusty_renju_wasm"
 import { timeValue } from "../mintaka"
 import { Mutex } from "../utils/mutex"
+import type {MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
 
 export type MintakaWorkerMessage =
     | { type: "config", config: Config }
@@ -86,7 +86,7 @@ export class MintakaWorkerProvider implements MintakaProvider {
 
     constructor(state: GameState, config: Config) {
         this.worker = new Worker(
-            new URL("mintaka.worker.ts", import.meta.url),
+            new URL("./mintaka.worker.ts", import.meta.url),
             { type: "module" },
         )
 
@@ -145,7 +145,7 @@ export class MintakaWorkerProvider implements MintakaProvider {
         this.worker.terminate()
     }
 
-    async config(config: Config) {
+    async config(_config: Config) {
         return // TODO
     }
 

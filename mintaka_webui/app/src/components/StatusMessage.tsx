@@ -1,6 +1,6 @@
+import { formatNodes } from "mintaka-provider/mintaka"
 import { useContext } from "solid-js"
 import { AppContext } from "../context"
-import { formatNodes } from "mintaka-provider/mintaka"
 import { flatmap } from "../utils/undefined"
 
 export function StatusMessage() {

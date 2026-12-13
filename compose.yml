@@ -1,0 +1,31 @@
+services:
+  mintaka-server-base:
+    build:
+      context: .
+      dockerfile: mintaka_server/Dockerfile
+    image: mintaka-server:latest
+    scale: 0
+
+  mintaka-server:
+    container_name: mintaka-server
+    build:
+      context: .
+      dockerfile: mintaka_webui/Dockerfile
+      additional_contexts:
+        server: service:mintaka-server-base
+    image: mintaka-server:webui
+    environment:
+      WEBUI: "true"
+      ADDRESS: ${ADDRESS:-0.0.0.0:8085}
+      CORES: ${CORES}
+      MEMORY_LIMIT_MIB: ${MEMORY_LIMIT_MIB:-4096}
+      API_PASSWORD: ${API_PASSWORD:-verycomplexedpassword}
+    network_mode: host
+    volumes:
+      - ./sessions:/var/lib/mintaka/sessions
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${MINTAKA_PORT:-8085}/status"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 1s

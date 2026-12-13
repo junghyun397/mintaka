@@ -1,4 +1,6 @@
-import type { BestMove, Command, CommandResult, Config, HashKey, Response, SearchObjective, Timer } from "../../../rusty_renju_wasm"
+import type {
+    BestMove, Command, CommandResult, Config, HashKey, Response, SearchObjective, Timer,
+} from "../../../rusty_renju_wasm"
 
 export type MintakaProviderType = "server" | "worker"
 

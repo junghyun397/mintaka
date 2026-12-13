@@ -1,6 +1,6 @@
+import { type BoardDescribe, INDEX_TO_POS, type MaybePos } from "mintaka-provider/rusty-renju"
 import { For, Match, Show, Switch } from "solid-js"
 import { range } from "../utils/array"
-import { type BoardDescribe, INDEX_TO_POS, type MaybePos } from "mintaka-provider/rusty-renju"
 import { filter } from "../utils/undefined"
 
 export function MiniBoard(props: {

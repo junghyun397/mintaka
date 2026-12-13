@@ -1,11 +1,12 @@
-import type { MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"
 import type {
-    BestMove, Command, CommandResult, Config,
-    CreateSessionRequest, CreateSessionResponse, GameState, HashKey,
+    BestMove, Command, CommandResult, Config, CreateSessionRequest, CreateSessionResponse, GameState, HashKey,
     Health, LaunchSessionRequest, Response as MintakaResponse, SearchObjective, Timer,
 } from "../../../rusty_renju_wasm"
 import { SERVER_PROTOCOL } from "../config"
 import type { Configs } from "../mintaka"
+import type {
+    MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand,
+} from "./mintaka.provider"
 
 export type MintakaServerConfig = {
     readonly address: string,
@@ -97,7 +98,7 @@ export class MintakaServerProvider implements MintakaProvider {
         void this.disconnect()
     }
 
-    async config(config: Config) {
+    async config(_config: Config) {
         return // TODO
     }
 
@@ -105,7 +106,7 @@ export class MintakaServerProvider implements MintakaProvider {
         return await this.sendCommand(command)
     }
 
-    async launch(expectedHash: HashKey, timer: Timer, objective: SearchObjective): Promise<MintakaLaunchResponse> {
+    async launch(expectedHash: HashKey, _timer: Timer, objective: SearchObjective): Promise<MintakaLaunchResponse> {
         if (this.currentHash !== expectedHash)
             return "snapshot-mismatch"
 

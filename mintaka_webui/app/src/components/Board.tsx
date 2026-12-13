@@ -1,6 +1,6 @@
+import { INDEX_TO_POS, LETTERS, NUMS, type Pos } from "mintaka-provider/rusty-renju"
 import { createMemo, createProjection, For, Match, Switch, useContext } from "solid-js"
 import { AppContext } from "../context"
-import { INDEX_TO_POS, LETTERS, NUMS, type Pos } from "mintaka-provider/rusty-renju"
 import { range } from "../utils/array"
 import { filter } from "../utils/undefined"
 

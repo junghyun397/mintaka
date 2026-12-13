@@ -1,29 +1,14 @@
+import { Portal } from "@solidjs/web"
 import { createSignal, Match, Show, Switch, useContext } from "solid-js"
 import { AppContext } from "../context"
-import {
-    IconArrowUturnRight,
-    IconBars3,
-    IconChevronDoubleLeft,
-    IconChevronDoubleRight,
-    IconChevronLeft,
-    IconChevronRight,
-    IconCog8Tooth,
-    IconDocument,
-    IconGitBranch,
-    IconInformationCircle,
-    IconMagnifyingGlassMinus,
-    IconMagnifyingGlassPlus,
-    IconMoon,
-    IconPause,
-    IconPlay,
-    IconStop,
-    IconSun,
-    IconThemeAuto,
-} from "./icons"
 import { About } from "./About"
-import { Portal } from "@solidjs/web"
-import { History } from "./History"
 import { Dashboard } from "./Dashboard"
+import { History } from "./History"
+import {
+    IconArrowUturnRight, IconBars3, IconChevronDoubleLeft, IconChevronDoubleRight, IconChevronLeft, IconChevronRight,
+    IconCog8Tooth, IconDocument, IconGitBranch, IconInformationCircle, IconMagnifyingGlassMinus,
+    IconMagnifyingGlassPlus, IconMoon, IconPause, IconPlay, IconStop, IconSun, IconThemeAuto,
+} from "./icons"
 
 export function Control() {
     return <div class="rounded-box bg-base-100 flex gap-2 p-2 max-xs:gap-1 max-xs:p-1">
