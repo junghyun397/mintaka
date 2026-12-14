@@ -1,7 +1,7 @@
 import argparse
-import logging
 
-from . import arena
+from rusty_renju_c import RuleKind, log
+
 from . import binary_manager
 
 
@@ -12,9 +12,9 @@ def main():
 
     args = parser.parse_args()
 
-    arena.configure_logging()
+    log.configure("DEBUG")
 
-    rule = arena.Rule(args.rule)
+    rule = RuleKind[args.rule.upper()]
 
     paths = {}
     for player, source in binary_manager.prepare_sources(args).items():
@@ -23,7 +23,7 @@ def main():
         else:
             path = source
 
-        logging.info(f"Arena {player} engine: {path}")
+        log.info(f"Arena {player} engine", {"path": path})
         paths[player] = path
 
     return paths

@@ -1,4 +1,11 @@
-artifacts
-target
-compose-arena-data
-mintaka_webui
+**
+
+!.git/**
+!rust-toolchain.toml
+!mintaka_arena/*.py
+!mintaka_arena/*.sh
+!Cargo.toml
+!Cargo.lock
+!*/Cargo.toml
+!*/src/**
+!rusty_renju_c/*.py

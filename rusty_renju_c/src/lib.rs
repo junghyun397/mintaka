@@ -230,11 +230,13 @@ pub extern "C" fn rusty_renju_board_from_history(
     len: usize,
     out: *mut rusty_renju::board_io::AnyBoard,
 ) -> bool {
-    if !out.is_null() && out.is_aligned()
+    if len <= rusty_renju::history::MAX_HISTORY_SIZE
+        && !out.is_null() && out.is_aligned()
         && let Some(rule_kind) = rule_kind_from_u8(rule_kind)
         && let Some(actions) = unsafe {
             rusty_renju::utils::ffi::try_from_raw_slice::<rusty_renju::notation::pos::MaybePos>(actions, len)
         }
+        && actions.len() == len
     {
         let board = any_board_from_history(rule_kind, actions);
 

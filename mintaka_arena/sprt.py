@@ -1,6 +1,7 @@
-import logging
 import math
 import signal
+
+from rusty_renju_c import log
 
 from . import arena
 from . import worker_manager
@@ -53,7 +54,7 @@ def main():
     parser.add_argument("--beta", type=float, default=0.1)
 
     config = arena.Config(parser.parse_args())
-    arena.configure_logging(config.args.log_level)
+    log.configure(config.args.log_level)
     openings = arena.load_openings(config)
 
     lower = math.log(config.args.beta) - math.log1p(-config.args.alpha)
@@ -65,12 +66,14 @@ def main():
 
     completed_openings = 0
     decision = "inconclusive"
-    stats = None
+    stats = {}
 
-    logging.info(f"SPRT Started [0, {config.args.max_openings}]: "
-                 f"workers={sum(worker.count for worker in config.args.workers)}, "
-                 f"bounds=[{lower:.3f}, {upper:.3f}], "
-                 f"elo=[{config.args.elo0:g}, {config.args.elo1:g}]")
+    bounds = f"[{lower:.3f}, {upper:.3f}]"
+    log.info(f"SPRT Started [0, {config.args.max_openings}]", {
+        "workers": sum(worker.count for worker in config.args.workers),
+        "bounds": bounds,
+        "elo": f"[{config.args.elo0:g}, {config.args.elo1:g}]",
+    })
 
     with worker_manager.WorkerManager(config) as workers:
         for pair in workers.results(openings):
@@ -85,13 +88,12 @@ def main():
                 results[player_or_color] += pair_results[player_or_color]
             completed_openings += 1
 
-            stats = (f"wdl={results[arena.Player.TARGET]}-{results[None]}-{results[arena.Player.BASE]}, "
-                     f"bdw={results[arena.Color.BLACK]}-{results[None]}-{results[arena.Color.WHITE]}, "
-                     f"pen={pentanomial}, "
+            stats = {
+                **arena.pair_stats(results, pentanomial),
+                "llr": f"{llr:.3f}",
+            }
 
-                     f"llr={llr:.3f}")
-
-            logging.info(f"Pair Finished [{completed_openings}/{config.args.max_openings}]: {stats}")
+            log.info(f"Pair Finished [{completed_openings}/{config.args.max_openings}]", stats)
 
             if llr <= lower:
                 decision = "rejected"
@@ -100,9 +102,14 @@ def main():
                 decision = "accepted"
                 break
 
-    print(f"decision={decision}, completed_openings={completed_openings}, max_openings={config.args.max_openings}, "
-          f"elo=({config.args.elo0:g}, {config.args.elo1:g}), bounds=[{lower:.3f}, {upper:.3f}], "
-          f"{stats}")
+    log.result({
+        "decision": decision,
+        "completed_openings": completed_openings,
+        "max_openings": config.args.max_openings,
+        "elo": f"({config.args.elo0:g}, {config.args.elo1:g})",
+        "bounds": bounds,
+        **stats,
+    })
 
 
 if __name__ == "__main__":

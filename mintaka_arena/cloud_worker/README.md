@@ -41,6 +41,5 @@ python3 -m mintaka_arena.cloud_worker.run \
 
 ## Safety
 ```shell
-gcloud compute instances list \
---project=mintaka-42
+gcloud compute instances list --project=mintaka-42
 ```

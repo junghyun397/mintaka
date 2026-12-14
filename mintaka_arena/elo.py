@@ -1,6 +1,7 @@
-import logging
 import math
 import signal
+
+from rusty_renju_c import log
 
 from . import arena
 from . import worker_manager
@@ -31,7 +32,7 @@ def main():
     parser.add_argument("--target-elo", type=float, default=1000.0)
 
     config = arena.Config(parser.parse_args())
-    arena.configure_logging(config.args.log_level)
+    log.configure(config.args.log_level)
     openings = arena.load_openings(config)
 
     score = 0.5
@@ -48,11 +49,13 @@ def main():
 
     completed_openings = 0
     decision = "complete"
-    stats = None
+    stats = {}
 
-    logging.info(f"ELO Started [{config.args.min_openings}, {config.args.max_openings}]: "
-                 f"workers={sum(worker.count for worker in config.args.workers)}, "
-                 f"base={config.args.base_elo:g}, target={config.args.target_elo:g}")
+    log.info(f"ELO Started [{config.args.min_openings}, {config.args.max_openings}]", {
+        "workers": sum(worker.count for worker in config.args.workers),
+        "base": config.args.base_elo,
+        "target": config.args.target_elo,
+    })
 
     with worker_manager.WorkerManager(config) as workers:
         for pair in workers.results(openings):
@@ -72,21 +75,26 @@ def main():
             lower, upper = calculate_ci95(score, squared_errors, completed_openings)
             half_width = (upper - lower) / 2.0
 
-            stats = (f"wdl={results[arena.Player.TARGET]}-{results[None]}-{results[arena.Player.BASE]}, "
-                     f"bdw={results[arena.Color.BLACK]}-{results[None]}-{results[arena.Color.WHITE]}, "
-                     f"pen={pentanomial}, "
+            stats = {
+                **arena.pair_stats(results, pentanomial),
+                "delta": f"{elo_delta:+.2f}",
+                "elo": f"{elo[arena.Player.BASE]:.2f}-{elo[arena.Player.TARGET]:.2f}",
+                "ci95": f"[{lower:+.2f}, {upper:+.2f}]",
+                "ci95-hw": f"{half_width:.2f}",
+            }
 
-                     f"delta={elo_delta:+.2f}, elo={elo[arena.Player.BASE]:.2f}-{elo[arena.Player.TARGET]:.2f}, "
-                     f"ci95=[{lower:+.2f}, {upper:+.2f}], ci95-hw={half_width:.2f}")
-
-            logging.info(f"Pair Finished [{completed_openings}/{config.args.max_openings}]: {stats}")
+            log.info(f"Pair Finished [{completed_openings}/{config.args.max_openings}]", stats)
 
             if completed_openings >= config.args.min_openings and half_width <= 2.0:
                 decision = "precision"
                 break
 
-    print(f"decision={decision}, completed_openings={completed_openings}, max_openings={config.args.max_openings}, "
-          f"{stats}")
+    log.result({
+        "decision": decision,
+        "completed_openings": completed_openings,
+        "max_openings": config.args.max_openings,
+        **stats,
+    })
 
 
 if __name__ == "__main__":

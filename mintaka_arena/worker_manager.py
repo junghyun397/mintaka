@@ -1,5 +1,4 @@
 import json
-import logging
 import signal
 import sys
 import threading
@@ -13,6 +12,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 
+from rusty_renju_c import log
+
 from . import arena
 from . import binary_manager
 
@@ -21,6 +22,10 @@ class HTTPError(RuntimeError):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+class AllocationLost(HTTPError):
+    pass
 
 
 def request_json(address, path, data=None, timeout=None):
@@ -32,7 +37,8 @@ def request_json(address, path, data=None, timeout=None):
     try:
         response = urllib.request.urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as error:
-        raise HTTPError(error.code, f"{address}{path}: {error.read().decode(errors='replace')}") from error
+        error_type = AllocationLost if error.code == 410 else HTTPError
+        raise error_type(error.code, f"{address}{path}: {error.read().decode(errors='replace')}") from error
     with response:
         return json.load(response)
 
@@ -73,13 +79,34 @@ class RemoteWorker:
 
 
 @dataclass
-class Worker:
-    concurrency: int
-    play: Callable[[arena.Opening], arena.PairResult] | None
+class Running:
+    play: Callable[[arena.Opening], arena.PairResult]
     remote: RemoteWorker | None = None
+
+
+@dataclass
+class Waiting:
+    retry_at: float
+
+
+@dataclass
+class Disabled:
+    remote: RemoteWorker | None = None
+
+
+@dataclass
+class Starting:
+    future: Future[Running | Waiting | Disabled]
+
+
+WorkerState = Starting | Running | Waiting | Disabled
+
+
+@dataclass
+class Worker:
+    options: arena.WorkerOptions
+    state: WorkerState
     active: int = 0
-    options: arena.WorkerOptions | None = None
-    paused: bool = False
 
 
 PendingGames = dict[Future[arena.PairResult], tuple[Worker, int]]
@@ -115,19 +142,15 @@ class WorkerManager:
     def __init__(self, config: arena.Config):
         self.config = config
         self.workers: list[Worker] = []
-        self.lock = threading.Lock()
         self.executor = None
-        self.retry_at = None
 
     @property
     def concurrency(self) -> int:
-        with self.lock:
-            return sum(worker.concurrency for worker in self.workers)
+        return sum(worker.options.count for worker in self.workers if isinstance(worker.state, Running))
 
     def __enter__(self):
         try:
             self.prepare()
-            self.executor = ThreadPoolExecutor(max_workers=sum(worker.options.count for worker in self.workers))
         except BaseException:
             self.__exit__(*sys.exc_info())
             raise
@@ -136,167 +159,128 @@ class WorkerManager:
     def prepare(self):
         args = self.config.args
         requests = {worker.address: worker for worker in args.workers}
-        requested = sum(worker.count for worker in requests.values())
-        sources = binary_manager.prepare_sources(args)
-        settings = {name: getattr(args, name) for name in arena.GAME_SETTINGS}
-        self.sources = sources
-        self.settings = settings
+        self.sources = binary_manager.prepare_sources(args)
+        self.settings = {name: getattr(args, name) for name in arena.GAME_SETTINGS}
+        self.retry_interval = 10 if args.wait is None else args.wait
 
-        with ThreadPoolExecutor(max_workers=len(requests)) as executor:
-            starts = [
-                executor.submit(self.start_worker, options, sources, settings)
-                for options in requests.values()
-            ]
+        requested = sum(options.count for options in requests.values())
+        self.executor = ThreadPoolExecutor(max_workers=sum(max(1, options.count) for options in requests.values()))
+        for options in requests.values():
+            future = self.executor.submit(self.start_worker, options, initial=True)
+            self.workers.append(Worker(options, Starting(future)))
 
-            for future in starts:
-                future.result()
+        for worker in self.workers:
+            worker.state = worker.state.future.result()
 
         concurrency = self.concurrency
-        if concurrency == 0 and not any(worker.paused for worker in self.workers):
+        if concurrency == 0 and not any(isinstance(worker.state, Waiting) for worker in self.workers):
             raise RuntimeError("no arena workers remaining")
         if concurrency < requested:
-            logging.warning(f"Arena concurrency: requested={requested}, available={concurrency}")
+            log.warning("Arena concurrency", {"requested": requested, "available": concurrency})
 
-    def start_worker(self, options, sources, settings):
+    def start_worker(self, options, *, initial) -> Running | Waiting | Disabled:
         address, count = options.address, options.count
         if address == "local":
-            config = binary_manager.build_config(sources, settings)
+            config = binary_manager.build_config(self.sources, self.settings)
             affinity_queue = arena.create_affinity_queue(config, count)
-            worker = Worker(count, partial(arena.play_pair, config, affinity_queue=affinity_queue), options=options)
-            with self.lock:
-                self.workers.append(worker)
-            logging.info(f"Arena workers: {address}={count}")
-            return
+            log.info("Arena workers", {"address": address, "count": count})
+            return Running(partial(arena.play_pair, config, affinity_queue=affinity_queue))
+
+        args = self.config.args
+        try:
+            remote = RemoteWorker.acquire(address, timeout=args.timeout_start, preempt=initial and options.preempt)
+        except Exception as error:
+            if isinstance(error, HTTPError) and error.status == 409 and (not initial or args.wait is not None):
+                if initial:
+                    log.warning("Arena waiting", {"address": address})
+                return Waiting(time.monotonic() + self.retry_interval)
+            log.warning("Arena skipping", {"address": address, "error": error})
+            return Disabled()
 
         try:
-            remote = RemoteWorker.acquire(address, timeout=self.config.args.timeout_start, preempt=options.preempt)
+            remote.start(count, self.sources, self.settings, timeout=args.timeout_start)
         except Exception as error:
-            if isinstance(error, HTTPError) and error.status == 409 and self.config.args.wait is not None:
-                with self.lock:
-                    self.workers.append(Worker(0, None, options=options, paused=True))
-                logging.warning(f"Arena waiting {address}")
-            else:
-                logging.warning(f"Arena skipping {address}: {error}")
-            return
+            return self.failed_state(remote, error)
 
-        worker = Worker(count, partial(remote.play, timeout=self.config.args.timeout_play), remote, options=options)
-        with self.lock:
-            self.workers.append(worker)
+        log.info("Arena workers", {"address": address, "count": count})
+        return Running(partial(remote.play, timeout=args.timeout_play), remote)
 
-        try:
-            remote.start(count, sources, settings, timeout=self.config.args.timeout_start)
-        except Exception as error:
-            self.worker_failed(worker, error)
-            return
+    def failed_state(self, remote, error) -> Waiting | Disabled:
+        if isinstance(error, AllocationLost):
+            log.warning("Arena lost", {"address": remote.address})
+            return Waiting(time.monotonic() + self.retry_interval)
 
-        logging.info(f"Arena workers: {address}={count}")
-
-    def disable_worker(self, worker, error):
-        with self.lock:
-            if not worker.concurrency:
-                return
-            removed = worker.concurrency
-            worker.concurrency = 0
-
-        logging.warning(f"Arena disabled {worker.remote.address}: "
-                        f"removed concurrency={removed}, adjusted concurrency={self.concurrency}: {error}")
-
-    def worker_failed(self, worker, error):
-        if isinstance(error, HTTPError) and error.status == 410:
-            with self.lock:
-                if worker.paused:
-                    return True
-                worker.concurrency = 0
-                worker.paused = True
-            logging.warning(f"Arena lost {worker.remote.address}")
-            return True
-
-        self.disable_worker(worker, error)
-        return False
-
-    def resume_workers(self):
-        for worker in self.workers:
-            if not worker.paused or worker.active:
-                continue
-            try:
-                remote = RemoteWorker.acquire(worker.options.address, timeout=self.config.args.timeout_start)
-            except Exception as error:
-                if isinstance(error, HTTPError) and error.status == 409:
-                    continue
-                worker.paused = False
-                logging.warning(f"Arena skipping {worker.options.address}: {error}")
-                continue
-
-            worker.remote = remote
-            worker.play = partial(remote.play, timeout=self.config.args.timeout_play)
-            worker.paused = False
-            worker.concurrency = worker.options.count
-            try:
-                remote.start(worker.concurrency, self.sources, self.settings, timeout=self.config.args.timeout_start)
-            except Exception as error:
-                self.worker_failed(worker, error)
-                continue
-            logging.warning(f"Arena recovered {remote.address}: concurrency={worker.concurrency}")
-
-    def submit_openings(self, openings, pending: PendingGames, retries, next_opening):
-        with self.lock:
-            for worker in self.workers:
-                while worker.active < worker.concurrency:
-                    if retries:
-                        index = retries.popleft()
-                    elif next_opening < self.config.args.max_openings:
-                        index = next_opening
-                        next_opening += 1
-                    else:
-                        break
-                    future = self.executor.submit(worker.play, openings[index])
-                    pending[future] = worker, index
-                    worker.active += 1
-        return next_opening
+        log.warning("Arena disabled", {"address": remote.address, "error": error})
+        return Disabled(remote)
 
     def poll_workers(self, pending: PendingGames):
-        if self.retry_at is not None and time.monotonic() >= self.retry_at:
-            self.resume_workers()
-            self.retry_at = None
-            return ()
+        starts = {}
+        deadlines = []
+        for worker in self.workers:
+            state = worker.state
+            if isinstance(state, Waiting) and not worker.active:
+                if state.retry_at <= time.monotonic():
+                    future = self.executor.submit(self.start_worker, worker.options, initial=False)
+                    worker.state = Starting(future)
+                else:
+                    deadlines.append(state.retry_at)
+            if isinstance(worker.state, Starting):
+                starts[worker.state.future] = worker
 
-        paused = any(worker.paused for worker in self.workers)
-        if paused and self.retry_at is None:
-            self.retry_at = time.monotonic() + (self.config.args.wait if self.config.args.wait is not None else 10)
-        elif not paused:
-            self.retry_at = None
-
-        if not pending and not paused:
-            raise RuntimeError("no arena workers remaining")
-
-        timeout = max(0, self.retry_at - time.monotonic()) if self.retry_at is not None else None
-        if not pending:
+        timeout = max(0, min(deadlines) - time.monotonic()) if deadlines else None
+        if not pending and not starts:
+            if timeout is None:
+                raise RuntimeError("no arena workers remaining")
             time.sleep(timeout)
             return ()
 
-        done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
-        return done
+        done, _ = wait(pending.keys() | starts.keys(), timeout=timeout, return_when=FIRST_COMPLETED)
+        for future in done & starts.keys():
+            starts[future].state = future.result()
+        return done & pending.keys()
 
-    def process_completed_games(
-            self, done, pending: PendingGames, completed: dict[int, arena.PairResult | None], retries,
-    ):
+    def submit_openings(self, openings, pending: PendingGames, retries, next_opening):
+        for worker in self.workers:
+            if not isinstance(worker.state, Running):
+                continue
+            while worker.active < worker.options.count:
+                if retries:
+                    index = retries.popleft()
+                elif next_opening < self.config.args.max_openings:
+                    index = next_opening
+                    next_opening += 1
+                else:
+                    break
+                future = self.executor.submit(worker.state.play, openings[index])
+                pending[future] = worker, index
+                worker.active += 1
+
+        return next_opening
+
+    def handle_worker_failure(self, worker, error):
+        if worker.options.address == "local":
+            raise error
+
+        state = worker.state
+        if isinstance(state, Running) or (isinstance(state, Disabled) and isinstance(error, AllocationLost)):
+            worker.state = self.failed_state(state.remote, error)
+
+    def process_completed_games(self, done, pending: PendingGames, completed, retries):
         for future in done:
-            worker, opening_index = pending.pop(future)
+            worker, index = pending.pop(future)
             worker.active -= 1
             try:
                 pair = future.result()
             except Exception as error:
-                if worker.remote is None:
-                    raise
-                if self.worker_failed(worker, error):
-                    retries.append(opening_index)
-                    continue
-                pair = None
+                self.handle_worker_failure(worker, error)
 
-            if pair is not None:
-                address = worker.remote.address if worker.remote is not None else "local"
-                logging.debug(f"Arena result received: worker={address}, opening={opening_index + 1}")
-            completed[opening_index] = pair
+                if isinstance(error, AllocationLost):
+                    retries.append(index)
+                else:
+                    completed[index] = None
+            else:
+                completed[index] = pair
+                log.debug("Arena result received", {"worker": worker.options.address, "opening": index + 1})
 
     def results(self, openings: list[arena.Opening]) -> Iterator[arena.PairResult]:
         pending: PendingGames = {}
@@ -317,22 +301,29 @@ class WorkerManager:
                     if pair is not None:
                         yield pair
         finally:
-            self.retry_at = None
             for future in pending:
                 future.cancel()
 
     def stop_worker(self, worker):
-        if worker.remote is None:
-            return None
+        state = worker.state
+        if isinstance(state, Starting):
+            future = state.future
+            if future.cancelled() or future.exception() is not None:
+                return
+
+            state = future.result()
+
+        if isinstance(state, Waiting) or state.remote is None:
+            return
 
         try:
-            worker.remote.stop(timeout=5 if worker.concurrency == 0 else None)
+            state.remote.stop(timeout=5 if isinstance(state, Disabled) else None)
         except Exception as error:
-            if worker.concurrency == 0:
-                logging.warning(f"Arena stop failed for {worker.remote.address}: {error}")
-                return None
-            logging.error(f"Arena stop failed for {worker.remote.address}: {error}")
-            return error
+            if isinstance(state, Disabled):
+                log.warning("Arena stop failed", {"address": state.remote.address, "error": error})
+            else:
+                log.error("Arena stop failed", {"address": state.remote.address, "error": error})
+                return error
 
     @finish_on_interrupt()
     def __exit__(self, exc_type, exc_value, traceback):

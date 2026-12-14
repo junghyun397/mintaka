@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import logging
 import os
 import random
 import re
@@ -19,25 +18,10 @@ from enum import Enum
 from queue import Queue
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-
-class Rule(Enum):
-    RENJU = "Renju"
-    GOMOKU = "Gomoku"
-    FREESTYLE = "Freestyle"
-
-    def __str__(self) -> str:
-        return self.name.lower()
+from rusty_renju_c import Board, Color, Pos, RuleKind, log
 
 
-class Color(Enum):
-    BLACK = "Black"
-    WHITE = "White"
-
-    def flip(self) -> 'Color':
-        return Color.BLACK if self == Color.WHITE else Color.WHITE
-
-    def __str__(self) -> str:
-        return self.name.lower()
+POS_RE = re.compile(r"[a-o](?:1[0-5]|[1-9])(?!\d)")
 
 
 class Player(Enum):
@@ -97,13 +81,18 @@ def create_affinity_queue(config: Config, concurrency: int, affinity_pool: list[
 class Opening:
     initial_color: Color
     sequence: str
+    rule: RuleKind
+
+    def board(self) -> Board:
+        moves = [Pos.from_string(move) for move in POS_RE.findall(self.sequence)]
+        return Board.from_history(moves, self.rule)
 
     def to_json(self):
-        return {"initial_color": self.initial_color.name, "sequence": self.sequence}
+        return {"initial_color": self.initial_color.name, "sequence": self.sequence, "rule": self.rule}
 
     @classmethod
     def from_json(cls, data) -> Opening:
-        return cls(Color[data["initial_color"]], data["sequence"])
+        return cls(Color[data["initial_color"]], data["sequence"], data["rule"])
 
 
 @dataclass
@@ -175,6 +164,14 @@ def color_wdl(result: GameResults) -> tuple[int, int, int]:
     return result[Color.BLACK], result[None], result[Color.WHITE]
 
 
+def pair_stats(results: GameResults, pentanomial: list[int]) -> dict:
+    return {
+        "wdl": "-".join(map(str, player_wdl(results))),
+        "bdw": "-".join(map(str, color_wdl(results))),
+        "pen": pentanomial,
+    }
+
+
 class EngineError(Exception):
     def __init__(self, process, message):
         super().__init__(message)
@@ -215,31 +212,6 @@ class Engine:
             self.resource.total_remaining += self.resource.increment
             remaining = max(1, self.resource.total_remaining)
             self.command(f"time total {remaining}")
-
-
-class UTCFormatter(logging.Formatter):
-    converter = time.gmtime
-    default_time_format = "%Y-%m-%dT%H:%M:%S"
-    default_msec_format = "%s.%03dZ"
-
-
-def configure_logging(level=logging.DEBUG):
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(UTCFormatter("%(asctime)s %(levelname)s %(message)s"))
-    logging.basicConfig(
-        level=level,
-        handlers=[handler],
-        force=True,
-    )
-
-
-def pair_display(opening: Opening, snapshots: Snapshots) -> str:
-    base, target = snapshots[Player.BASE], snapshots[Player.TARGET]
-    return (
-        f"duration={base.duration.total_seconds()}s-{target.duration.total_seconds()}s, "
-        f"history={base.history}-{target.history}, "
-        f"opening={opening.sequence}"
-    )
 
 
 def spawn_process(path, params, resource: TimeManager, opening: Opening) -> subprocess.Popen:
@@ -306,8 +278,13 @@ def play_game(
         path_params_resource: PathParamsResource,
         draw_in: int, opening: Opening, first_player: Player
 ) -> GameSnapshot:
+    board = opening.board()
+    history = opening.sequence
+
+    colors = {first_player: board.player_color, first_player.flip(): board.player_color.flip()}
+    players = {color: player for player, color in colors.items()}
+
     game_timer = time.perf_counter_ns()
-    colors = {first_player: opening.initial_color, first_player.flip(): opening.initial_color.flip()}
     winner = None
 
     with ExitStack() as stack:
@@ -320,42 +297,40 @@ def play_game(
 
             engines[player] = Engine(process, copy.copy(resource))
 
-        history = opening.sequence
         try:
-            player = first_player
-            for _ in range(draw_in):
+            for ply in range(1, draw_in + 1):
+                player = players[board.player_color]
                 engine = engines[player]
                 move = engine.gen()
                 if move == "none":
                     winner = (player.flip(), colors[player.flip()])
                     break
 
-                result = engine.command(f"play {move}")
-                opponent_result = engines[player.flip()].command(f"play {move}")
+                pos = Pos.from_string(move)
+                if not board.is_legal_move(pos):
+                    raise EngineError(engine.process, f"illegal move: {move}")
 
+                board = board.set(pos)
                 history += move
 
-                if result != opponent_result:
-                    raise RuntimeError(f"player_winner={result}, opponent_winner={opponent_result}")
-
-                if result is not None:
-                    if result not in ("draw", "full"):
-                        winner_color = Color(result.split()[0].capitalize())
-                        winner = next((side, color) for side, color in colors.items() if color == winner_color)
+                if (color := board.winner) is not None:
+                    winner = (players[color], color)
                     break
 
+                if board.is_full() or ply == draw_in:
+                    break
+
+                engine.command(f"play {move}")
+                engines[player.flip()].command(f"play {move}")
                 engine.apply_increment()
-                player = player.flip()
         except EngineError as error:
             loser = next(side for side, engine in engines.items() if engine.process is error.process)
             winner = (loser.flip(), colors[loser.flip()])
-            logging.error(f"Arena engine failed: player={loser}, history={history}, error={error}")
+            log.error("Arena engine failed", {"player": loser, "history": history, "error": error})
 
-        if logging.getLogger().isEnabledFor(logging.DEBUG):
-            board = engines[Player.BASE].command("board")
-            logging.debug(f"Game State:\n{board}")
-            logging.debug(f"Game History: {history}")
-            logging.debug(f"Game Finished: base={colors[Player.BASE]}, target={colors[Player.TARGET]}, win={winner}")
+        log.debug("Game State", {"board": board})
+        log.debug("Game History", {"history": history})
+        log.debug("Game Finished", {"base": colors[Player.BASE], "target": colors[Player.TARGET], "win": winner})
 
     duration = timedelta(microseconds=(time.perf_counter_ns() - game_timer) // 1_000)
     return GameSnapshot(winner=winner, duration=duration, history=history)
@@ -464,9 +439,9 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 def load_openings(config: Config) -> list[Opening]:
     with open(config.args.openings_file, "r") as openings_file:
         openings = [
-            Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves))
+            Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves), RuleKind.RENJU)
             for line in openings_file
-            if (moves := re.findall(r"[a-o](?:1[0-5]|[1-9])(?!\d)", line.lower()))
+            if (moves := POS_RE.findall(line.lower()))
         ]
 
     if not openings:

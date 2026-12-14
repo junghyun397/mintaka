@@ -1,6 +1,5 @@
 import argparse
 import json
-import logging
 import os
 import secrets
 import threading
@@ -9,6 +8,8 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Queue
+
+from rusty_renju_c import log
 
 from . import arena
 from . import binary_manager
@@ -90,7 +91,7 @@ class ArenaWorker(ThreadingHTTPServer):
             run.active += 1
 
         try:
-            logging.info(f"Arena Worker [{run.key}]: preparing {workers} workers")
+            log.info(f"Arena Worker [{run.key}]", {"status": "preparing", "workers": workers})
 
             sources = {
                 arena.Player[name.upper()]: binary_manager.Source.from_json(source) if isinstance(source, dict) else source
@@ -116,7 +117,7 @@ class ArenaWorker(ThreadingHTTPServer):
             if run.state is RunState.STOPPING:
                 raise worker_manager.HTTPError(410, "run is stopping")
 
-        logging.info(f"Arena Worker [{run.key}]: started {workers} workers")
+        log.info(f"Arena Worker [{run.key}]", {"status": "started", "workers": workers})
         return {"workers": workers}
 
     def owned_run(self, key):
@@ -141,7 +142,7 @@ class ArenaWorker(ThreadingHTTPServer):
             run.active += 1
 
         try:
-            logging.info(f"Arena Play [{run.key}]: opening={opening.sequence}")
+            log.info(f"Arena Play [{run.key}]", {"opening": opening.sequence})
 
             pair = arena.play_pair(run.config, opening, run.affinity_queue)
         except BaseException:
@@ -154,9 +155,11 @@ class ArenaWorker(ThreadingHTTPServer):
                 run.idle_since = time.monotonic()
                 self.lock.notify_all()
 
-        logging.info(f"Arena Plied [{run.key}]: opening={opening.sequence}, "
-                     f"base={pair.snapshots[arena.Player.BASE].history}, "
-                     f"target={pair.snapshots[arena.Player.TARGET].history}")
+        log.info(f"Arena Plied [{run.key}]", {
+            "opening": opening.sequence,
+            "base": pair.snapshots[arena.Player.BASE].history,
+            "target": pair.snapshots[arena.Player.TARGET].history,
+        })
 
         return pair.to_json()
 
@@ -169,16 +172,16 @@ class ArenaWorker(ThreadingHTTPServer):
                 self.run = None
                 self.lock.notify_all()
 
-        logging.info(f"Arena Worker [{run.key}]: stopped")
+        log.info(f"Arena Worker [{run.key}]", {"status": "stopped"})
         return {"stopped": True}
 
 
 class ArenaWorkerHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        logging.debug(f"Arena Worker [{self.address_string()}]: {format % args}")
+        log.debug(f"Arena Worker [{self.address_string()}]", {"message": format % args})
 
     def log_error(self, format, *args):
-        logging.error(f"Arena Worker [{self.address_string()}]: {format % args}")
+        log.error(f"Arena Worker [{self.address_string()}]", {"message": format % args})
 
     def reply(self, status, data):
         body = json.dumps(data).encode()
@@ -216,10 +219,10 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
         try:
             result = handlers[self.path](*args)
         except worker_manager.HTTPError as error:
-            logging.warning(f"Arena worker [{self.address_string()}] {self.path}: {error}")
+            log.warning(f"Arena worker [{self.address_string()}]", {"path": self.path, "error": error})
             self.reply(error.status, {"error": str(error)})
         except Exception as error:
-            logging.exception(f"Arena worker [{self.address_string()}] {self.path} failed")
+            log.exception(f"Arena worker [{self.address_string()}]", {"path": self.path, "status": "failed"})
             self.reply(500, {"error": str(error)})
         else:
             self.reply(200, result)
@@ -238,20 +241,20 @@ def main():
     parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], default="INFO")
 
     args = parser.parse_args()
-    arena.configure_logging(args.log_level)
+    log.configure(args.log_level)
 
     max_workers = args.max_workers if args.max_workers is not None \
         else len(args.affinity_pool) if args.affinity_pool is not None \
         else (os.cpu_count() or 1)
 
     with ArenaWorker((args.address, args.port), max_workers, args.affinity_pool) as worker:
-        logging.info(f"Arena worker: address={args.address}, port={args.port}, max-workers={max_workers}")
+        log.info("Arena worker", {"address": args.address, "port": args.port, "max-workers": max_workers})
         try:
             worker.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            logging.info("Arena worker: shutting down")
+            log.info("Arena worker", {"status": "shutting down"})
             with worker.lock:
                 if worker.run is not None:
                     worker.run.state = RunState.STOPPING

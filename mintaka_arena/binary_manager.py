@@ -2,7 +2,6 @@ import argparse
 import base64
 import fcntl
 import hashlib
-import logging
 import shutil
 import subprocess
 import sys
@@ -11,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from rusty_renju_c import RuleKind, log
 from . import arena
 
 
@@ -28,7 +28,10 @@ def build_lock():
 
 
 def add_build_arguments(parser: argparse.ArgumentParser):
-    parser.add_argument("--rule", type=str, choices=[rule.value for rule in arena.Rule], default=arena.Rule.RENJU.value)
+    parser.add_argument(
+        "--rule", choices=[rule.name.title() for rule in RuleKind],
+        default=RuleKind.RENJU.name.title(),
+    )
 
     for player in arena.Player:
         ref_group = parser.add_mutually_exclusive_group()
@@ -84,7 +87,7 @@ class Source:
         else:
             return key
 
-    def cache_path(self, rule: arena.Rule) -> Path:
+    def cache_path(self, rule: RuleKind) -> Path:
         return Path("artifacts/engines") / f"mintaka_text_protocol_{rule}-{self.key()}"
 
     def to_json(self):
@@ -130,16 +133,16 @@ def prepare_sources(args) -> dict[arena.Player, Source | str]:
 
 
 @build_lock()
-def build_binary(source: Source, rule: arena.Rule = arena.Rule.RENJU) -> Path:
+def build_binary(source: Source, rule: RuleKind) -> Path:
     key = source.key()
 
     binary_name = f"mintaka_text_protocol_{rule}"
     cached = source.cache_path(rule)
     if cached.is_file():
-        logging.info(f"Arena cache hit: {cached}")
+        log.info("Arena cache hit", {"path": cached})
         return cached
 
-    logging.info(f"Arena building: {key}")
+    log.info("Arena building", {"key": key})
     fetch([source.ref])
     cached.parent.mkdir(parents=True, exist_ok=True)
     target = Path("target/arena").absolute()
@@ -164,7 +167,7 @@ def build_binary(source: Source, rule: arena.Rule = arena.Rule.RENJU) -> Path:
 
 
 def build_config(sources: dict[arena.Player, Source | str], settings: dict) -> arena.Config:
-    rule = arena.Rule(settings["rule"])
+    rule = RuleKind[settings["rule"].upper()]
     paths = {
         f"{player}_path": str(build_binary(source, rule)) if isinstance(source, Source) else source
         for player, source in sources.items()
