@@ -9,18 +9,19 @@ use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::empty::Empty;
 use std::cmp::PartialEq;
+use crate::memo::history_table::MAX_HISTORY_SCORE;
 
 #[derive(Eq, PartialEq, Copy, Clone)]
-pub enum ThreatKind {
+pub enum ThreatComplexKind {
     ForkFour(Bitfield),
     ForkThreeFour(Bitfield),
 }
 
-impl ThreatKind {
+impl ThreatComplexKind {
     fn bitfield(self) -> Bitfield {
         match self {
-            ThreatKind::ForkFour(field) => field,
-            ThreatKind::ForkThreeFour(field) => field,
+            ThreatComplexKind::ForkFour(field) => field,
+            ThreatComplexKind::ForkThreeFour(field) => field,
         }
     }
 }
@@ -30,24 +31,27 @@ enum MoveStage {
     TT,
     Killer,
     Generate,
+    HighHistory,
+    Policy,
     Moves,
 }
 
 pub struct MovePicker<const R: RuleKind> {
-    threat_kind: Option<ThreatKind>,
+    threat_kind: Option<ThreatComplexKind>,
     stage: MoveStage,
     moves_buffer: MainMoveList,
     tt_move: MaybePos,
     killer_moves: [MaybePos; thread_data::KILLER_MOVE_SLOTS],
     occupied_moves: Bitfield,
     skip_lp_quiets: bool,
+    use_policy: bool,
 }
 
 impl<const R: RuleKind> MovePicker<R> {
     pub fn init_new(
         tt_move: MaybePos,
         killer_moves: [MaybePos; thread_data::KILLER_MOVE_SLOTS],
-        threat_kind: Option<ThreatKind>,
+        threat_kind: Option<ThreatComplexKind>,
     ) -> Self {
         Self {
             threat_kind,
@@ -57,12 +61,19 @@ impl<const R: RuleKind> MovePicker<R> {
             killer_moves,
             occupied_moves: Bitfield::empty(),
             skip_lp_quiets: false,
+            use_policy: false,
         }
     }
 
     pub fn skip_lp_quiets(&mut self) {
         self.skip_lp_quiets = true;
         self.moves_buffer.retain(|entry| !entry.lp_quiet);
+    }
+
+    pub fn set_policy(&mut self, enabled: bool) {
+        self.use_policy = enabled
+            && cfg!(feature = "neural-eval")
+            && !cfg!(feature = "disable-neural-eval-policy")
     }
 
     pub fn next(
@@ -85,6 +96,7 @@ impl<const R: RuleKind> MovePicker<R> {
                             score: move_generator::TT_MOVE_SCORE,
                             lp_quiet: false,
                             history_score: None,
+                            policy_bonus: 0,
                         });
                     }
                 }
@@ -109,6 +121,7 @@ impl<const R: RuleKind> MovePicker<R> {
                                 score: move_generator::KILLER_MOVE_SCORE,
                                 lp_quiet: false,
                                 history_score: None,
+                                policy_bonus: 0,
                             });
                         }
                     }
@@ -130,21 +143,47 @@ impl<const R: RuleKind> MovePicker<R> {
                         self.moves_buffer.retain(|entry| !entry.lp_quiet);
                     }
 
+                    if self.use_policy && self.threat_kind.is_none() {
+                        self.moves_buffer.retain(|entry| self.occupied_moves.is_cold(entry.pos));
+                        self.stage = MoveStage::HighHistory;
+                        continue;
+                    }
+
+                    self.stage = MoveStage::Moves;
+                }
+                MoveStage::HighHistory => {
+                    if let Some(index) = self.moves_buffer.find_best_index()
+                        && let entry = self.moves_buffer.moves[index]
+                        && entry.history_score.is_some_and(|score| score as i32 >= MAX_HISTORY_SCORE / 4)
+                    {
+                        self.moves_buffer.consume_index(index);
+                        self.occupied_moves.set(entry.pos);
+                        return Some(entry);
+                    }
+
+                    self.stage = MoveStage::Policy;
+                }
+                MoveStage::Policy => {
+                    #[cfg(feature = "neural-eval")]
+                    for entry in self.moves_buffer.iter_mut() {
+                        entry.policy_bonus = td.evaluator.policy_ordering_bonus(&state.board, entry.pos);
+                    }
+
                     self.stage = MoveStage::Moves;
                 }
                 MoveStage::Moves => {
-                    while let Some(next_move) = self.moves_buffer.consume_best() {
-                        if self.skip_lp_quiets && next_move.lp_quiet {
+                    while let Some(entry) = self.moves_buffer.consume_best() {
+                        if self.skip_lp_quiets && entry.lp_quiet {
                             continue;
                         }
 
-                        if self.occupied_moves.is_hot(next_move.pos) {
+                        if self.occupied_moves.is_hot(entry.pos) {
                             continue;
                         }
 
-                        self.occupied_moves.set(next_move.pos);
+                        self.occupied_moves.set(entry.pos);
 
-                        return Some(next_move);
+                        return Some(entry);
                     }
 
                     return None;

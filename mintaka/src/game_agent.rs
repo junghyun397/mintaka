@@ -174,6 +174,7 @@ impl<const R: RuleKind> GameAgent<R> {
                     self.state.board.switch_player_mut();
                     self.state.board.set_mut::<()>(pos);
                 }
+                self.evaluator.init(&self.state.board);
             },
             Command::Unset { hash, pos, color } => {
                 if hash != self.state.board.hash_key {
@@ -193,6 +194,7 @@ impl<const R: RuleKind> GameAgent<R> {
                     Some(_) => return Err(GameError::StoneColorMismatch),
                     None => return Err(GameError::StoneDoesNotExist),
                 }
+                self.evaluator.init(&self.state.board);
             },
             Command::Clear => {
                 self.reinit_from_state(GameState::empty());

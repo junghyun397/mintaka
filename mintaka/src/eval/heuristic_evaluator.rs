@@ -1,3 +1,4 @@
+use crate::eval::pattern_encode;
 use crate::game_state::GameState;
 use rusty_renju::board::{Board, MoveArtifact};
 use rusty_renju::hash_key::HashKey;
@@ -7,7 +8,7 @@ use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::Score;
-use rusty_renju::pattern::{Pattern, Threat};
+use rusty_renju::pattern::{Pattern, ThreatKind};
 use rusty_renju::slice::{self, Slice, Slices};
 use rusty_renju::utils::empty::Empty;
 use rusty_renju::{const_for, pattern};
@@ -15,23 +16,21 @@ use rusty_renju::{const_for, pattern};
 const PATTERN_SCORE_DIVISOR: i32 = 4;
 const TEMPO_BONUS: i32 = 115;
 const COUNTER_ATTACK_BONUS: i32 = 33;
-const FORBIDDEN_ORDERING_SCORE: i16 = -1024;
-const MAX_ORDERING_SCORE: i32 = 30000;
 
 #[derive(Clone)]
 pub struct HeuristicEvaluator<const R: RuleKind> {
-    pattern_scores: [ColorContainer<PatternScore>; pattern::PATTERN_SIZE],
+    pattern_scores: [ColorContainer<i16>; pattern::PATTERN_SIZE],
     pattern_score_black: i32,
     line_scores: LineScores,
     hash_key: HashKey,
 }
 
 impl<const R: RuleKind> HeuristicEvaluator<R> {
-    const SCORE_LUT: [[PatternScore; SCORE_LUT_SIZE]; 2] = build_score_lut::<R>();
+    const SCORE_LUT: [[i16; pattern_encode::SCORE_LUT_SIZE]; 2] = build_score_lut::<R>();
 
     pub fn from_state(state: &GameState<R>) -> Self {
         let mut evaluator = Self {
-            pattern_scores: [ColorContainer::splat(PatternScore::ZERO); pattern::PATTERN_SIZE],
+            pattern_scores: [ColorContainer::splat(0); pattern::PATTERN_SIZE],
             pattern_score_black: 0,
             line_scores: LineScores::EMPTY,
             hash_key: HashKey::empty(),
@@ -54,8 +53,8 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
                 );
             }
 
-            self.pattern_score_black += self.pattern_scores[idx][Color::Black].value as i32
-                - self.pattern_scores[idx][Color::White].value as i32;
+            self.pattern_score_black += self.pattern_scores[idx][Color::Black] as i32
+                - self.pattern_scores[idx][Color::White] as i32;
         }
     }
 
@@ -87,23 +86,6 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
         Score::from_i32(score.clamp(-max_score, max_score))
     }
 
-    pub fn ordering_score(&self, board: &Board<R>, pos: Pos) -> i16 {
-        let mut scores = self.pattern_scores[pos.idx_usize()];
-
-        if board.patterns.is_forbidden(pos) {
-            if board.player_color == Color::Black {
-                return FORBIDDEN_ORDERING_SCORE;
-            }
-
-            scores[Color::Black] = PatternScore::ZERO;
-        }
-
-        let attack = scores[board.player_color].attack_score() as i32;
-        let defense = scores[!board.player_color].defense_score() as i32;
-
-        (attack + defense).min(MAX_ORDERING_SCORE) as i16
-    }
-
     pub fn hash_key(&self) -> HashKey {
         self.hash_key
     }
@@ -115,15 +97,15 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
             let forbidden_field = board.patterns.forbidden_field & !board.hot_field;
 
             for pos in forbidden_field.iter_hot_pos() {
-                score -= self.pattern_scores[pos.idx_usize()][Color::Black].value as i32;
+                score -= self.pattern_scores[pos.idx_usize()][Color::Black] as i32;
             }
         }
 
         score
     }
 
-    fn pattern_score(pattern: Pattern, color: Color) -> PatternScore {
-        Self::SCORE_LUT[color as usize][pattern_key(pattern)]
+    fn pattern_score(pattern: Pattern, color: Color) -> i16 {
+        Self::SCORE_LUT[color as usize][pattern_encode::pattern_key(pattern)]
     }
 
     fn update(&mut self, board: &Board<R>, artifact: MoveArtifact, changed: MaybePos) {
@@ -140,13 +122,13 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
     #[inline(always)]
     fn update_color<const C: Color>(&mut self, board: &Board<R>, artifact: &MoveArtifact, plied: Pos) -> i32 {
         self.update_direction::<C, { Direction::Horizontal }>(
-            board, artifact[C][Direction::Horizontal], plied,
+            board, artifact.directions[C][Direction::Horizontal], plied,
         ) + self.update_direction::<C, { Direction::Vertical }>(
-            board, artifact[C][Direction::Vertical], plied,
+            board, artifact.directions[C][Direction::Vertical], plied,
         ) + self.update_direction::<C, { Direction::Ascending }>(
-            board, artifact[C][Direction::Ascending], plied,
+            board, artifact.directions[C][Direction::Ascending], plied,
         ) + self.update_direction::<C, { Direction::Descending }>(
-            board, artifact[C][Direction::Descending], plied,
+            board, artifact.directions[C][Direction::Descending], plied,
         )
     }
 
@@ -165,7 +147,7 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
             let score = Self::pattern_score(board.patterns.field[C][pos.idx_usize()], C);
             let old_score = std::mem::replace(&mut self.pattern_scores[pos.idx_usize()][C], score);
 
-            score_delta += score.value as i32 - old_score.value as i32;
+            score_delta += score as i32 - old_score as i32;
         }
 
         score_delta
@@ -207,10 +189,8 @@ fn threat_pressure<const R: RuleKind>(board: &Board<R>, color: Color) -> i32 {
 }
 
 fn can_counter_attack<const R: RuleKind>(board: &Board<R>) -> bool {
-    let player = board.player_color;
-
-    !board.patterns.effective_fork_four_field(!player).is_empty()
-        && !(board.patterns.indexes[player].closed_fours & board.legal_field(player)).is_empty()
+    !board.patterns.effective_fork_four_field(!board.player_color).is_empty()
+        && !(board.patterns.indexes[board.player_color].closed_fours & board.legal_field(board.player_color)).is_empty()
 }
 
 const WINDOW_LENGTH: u8 = 5;
@@ -366,64 +346,20 @@ fn window_value<const R: RuleKind>(slice: &Slice, start: u8) -> i16 {
     }
 }
 
-const SUPPORT_COUNT_SIZE: usize = 4;
-const MAX_SUPPORT_COUNT: u32 = SUPPORT_COUNT_SIZE as u32 - 1;
-const SUPPORT_LUT_SIZE: usize = SUPPORT_COUNT_SIZE * SUPPORT_COUNT_SIZE * SUPPORT_COUNT_SIZE;
-const SCORE_LUT_SIZE: usize = Threat::ALL.len() * SUPPORT_LUT_SIZE;
-
-#[derive(Copy, Clone)]
-struct PatternScore {
-    value: i16,
-    key: u16,
-}
-
-impl PatternScore {
-    const ZERO: Self = Self { value: 0, key: 0 };
-
-    fn attack_score(self) -> i16 {
-        ATTACK_LUT[self.key as usize]
-    }
-
-    fn defense_score(self) -> i16 {
-        DEFENSE_LUT[self.key as usize]
-    }
-}
-
-fn pattern_key(pattern: Pattern) -> usize {
-    if pattern.is_empty() {
-        return 0;
-    }
-
-    let threat = pattern.threat();
-    let close_threes = pattern.count_close_three().min(MAX_SUPPORT_COUNT) as usize;
-    let potential_fours = pattern.count_potential_four().min(MAX_SUPPORT_COUNT) as usize;
-    let potential_threes = pattern.count_potential_three().min(MAX_SUPPORT_COUNT) as usize;
-
-    score_key(threat, close_threes, potential_fours, potential_threes)
-}
-
-const fn score_key(threat: Threat, close_threes: usize, potential_fours: usize, potential_threes: usize) -> usize {
-    ((threat as usize * SUPPORT_COUNT_SIZE + close_threes) * SUPPORT_COUNT_SIZE + potential_fours)
-        * SUPPORT_COUNT_SIZE + potential_threes
-}
-
-const fn build_score_lut<const R: RuleKind>() -> [[PatternScore; SCORE_LUT_SIZE]; 2] {
-    let mut lut = [[PatternScore::ZERO; SCORE_LUT_SIZE]; 2];
+const fn build_score_lut<const R: RuleKind>() -> [[i16; pattern_encode::SCORE_LUT_SIZE]; 2] {
+    let mut lut = [[0; pattern_encode::SCORE_LUT_SIZE]; 2];
 
     const_for!(color_idx in 0, Color::ALL.len(); {
-        const_for!(threat_idx in 0, Threat::ALL.len(); {
-            let threat = Threat::ALL[threat_idx];
+        const_for!(threat_idx in 0, ThreatKind::ALL.len(); {
+            let threat = ThreatKind::ALL[threat_idx];
             let values = point_values::<R>(threat, Color::ALL[color_idx]);
 
-            const_for!(close_threes in 0, SUPPORT_COUNT_SIZE; {
-                const_for!(potential_fours in 0, SUPPORT_COUNT_SIZE; {
-                    const_for!(potential_threes in 0, SUPPORT_COUNT_SIZE; {
-                        let key = score_key(threat, close_threes, potential_fours, potential_threes);
+            const_for!(close_threes in 0, pattern_encode::SUPPORT_COUNT_SIZE; {
+                const_for!(potential_fours in 0, pattern_encode::SUPPORT_COUNT_SIZE; {
+                    const_for!(potential_threes in 0, pattern_encode::SUPPORT_COUNT_SIZE; {
+                        let key = pattern_encode::score_key(threat, close_threes, potential_fours, potential_threes);
 
-                        lut[color_idx][key] = PatternScore {
-                            value: values[close_threes][potential_fours][potential_threes],
-                            key: key as u16,
-                        };
+                        lut[color_idx][key] = values[close_threes][potential_fours][potential_threes];
                     });
                 });
             });
@@ -433,144 +369,49 @@ const fn build_score_lut<const R: RuleKind>() -> [[PatternScore; SCORE_LUT_SIZE]
     lut
 }
 
-struct PolicyWeights {
-    closed_four: i16,
-    open_three: i16,
-    double_three: i16,
-    three_four: i16,
-    fork_four: i16,
-    five: i16,
-    close_three: i16,
-    potential_four: i16,
-    potential_three: i16,
-    close_three_potential_four: i16,
-    support_potential_three: i16,
-    close_three_pairs: i16,
-    potential_four_pairs: i16,
-    potential_three_pairs: i16,
-}
-
-const ATTACK_WEIGHTS: PolicyWeights = PolicyWeights {
-    closed_four: 203,
-    open_three: 270,
-    double_three: 519,
-    three_four: 676,
-    fork_four: 2000,
-    five: 4000,
-    close_three: 0,
-    potential_four: 115,
-    potential_three: 104,
-    close_three_potential_four: 0,
-    support_potential_three: 0,
-    close_three_pairs: 17,
-    potential_four_pairs: 6,
-    potential_three_pairs: 0,
-};
-
-const DEFENSE_WEIGHTS: PolicyWeights = PolicyWeights {
-    closed_four: 192,
-    open_three: 124,
-    double_three: 149,
-    three_four: 700,
-    fork_four: 484,
-    five: 2400,
-    close_three: 0,
-    potential_four: 47,
-    potential_three: 22,
-    close_three_potential_four: 10,
-    support_potential_three: 0,
-    close_three_pairs: 10,
-    potential_four_pairs: 4,
-    potential_three_pairs: 0,
-};
-
-static ATTACK_LUT: [i16; SCORE_LUT_SIZE] = build_policy_lut(ATTACK_WEIGHTS);
-static DEFENSE_LUT: [i16; SCORE_LUT_SIZE] = build_policy_lut(DEFENSE_WEIGHTS);
-
-const fn build_policy_lut(weights: PolicyWeights) -> [i16; SCORE_LUT_SIZE] {
-    let mut lut = [0; SCORE_LUT_SIZE];
-
-    const_for!(threat_idx in 0, Threat::ALL.len(); {
-        let threat = Threat::ALL[threat_idx];
-        let forcing = match threat {
-            Threat::Quiet => 0,
-            Threat::OpenThree => weights.open_three,
-            Threat::DoubleThree => weights.double_three,
-            Threat::ClosedFour => weights.closed_four,
-            Threat::ThreeFour => weights.three_four,
-            Threat::ForkFour => weights.fork_four,
-            Threat::Five => weights.five,
-        };
-
-        const_for!(close_threes in 0, SUPPORT_COUNT_SIZE; {
-            const_for!(potential_fours in 0, SUPPORT_COUNT_SIZE; {
-                const_for!(potential_threes in 0, SUPPORT_COUNT_SIZE; {
-                    let key = score_key(threat, close_threes, potential_fours, potential_threes);
-
-                    let close_threes = close_threes as i16;
-                    let potential_fours = potential_fours as i16;
-                    let potential_threes = potential_threes as i16;
-
-                    lut[key] = forcing
-                        + weights.close_three * close_threes
-                        + weights.potential_four * potential_fours
-                        + weights.potential_three * potential_threes
-                        + weights.close_three_potential_four * close_threes * potential_fours
-                        + weights.support_potential_three * (close_threes + potential_fours) * potential_threes
-                        + weights.close_three_pairs * close_threes * (close_threes - 1)
-                        + weights.potential_four_pairs * potential_fours * (potential_fours - 1)
-                        + weights.potential_three_pairs * potential_threes * (potential_threes - 1);
-                });
-            });
-        });
-    });
-
-    lut
-}
-
 // [close threes; 4][potential fours; 4][potential threes; 4]
-type SupportValues = [[[i16; SUPPORT_COUNT_SIZE]; SUPPORT_COUNT_SIZE]; SUPPORT_COUNT_SIZE];
+type SupportValues = [[[i16; pattern_encode::SUPPORT_COUNT_SIZE]; pattern_encode::SUPPORT_COUNT_SIZE]; pattern_encode::SUPPORT_COUNT_SIZE];
 
-const fn point_values<const R: RuleKind>(threat: Threat, color: Color) -> SupportValues {
+const fn point_values<const R: RuleKind>(threat: ThreatKind, color: Color) -> SupportValues {
     match (R, color) {
         (RuleKind::Renju, Color::Black) => match threat {
-            Threat::Quiet => [
+            ThreatKind::Quiet => [
                 [[0, 3, 71, 62], [6, 93, 165, 22], [117, 281, 50, 382], [167, 462, 528, 660]],
                 [[64, 108, 152, 196], [102, 190, 278, 366], [198, 330, 462, 594], [352, 528, 704, 880]],
                 [[128, 216, 304, 392], [174, 306, 438, 570], [278, 454, 630, 806], [440, 660, 880, 1100]],
                 [[192, 324, 456, 588], [246, 422, 598, 774], [358, 578, 798, 1018], [528, 792, 1056, 1320]],
             ],
-            Threat::OpenThree => [
+            ThreatKind::OpenThree => [
                 [[100, 218, 322, 262], [232, 239, 71, 209], [91, 275, 356, 444], [320, 473, 605, 737]],
                 [[128, 172, 216, 260], [181, 269, 357, 445], [292, 424, 556, 688], [461, 637, 813, 989]],
                 [[224, 312, 400, 488], [285, 417, 549, 681], [404, 580, 756, 932], [581, 801, 1021, 1241]],
                 [[320, 452, 584, 716], [389, 565, 741, 917], [516, 736, 956, 1176], [701, 965, 1229, 1493]],
             ],
-            Threat::DoubleThree => [
+            ThreatKind::DoubleThree => [
                 [[107, 0, 284, 0], [78, 0, 133, 177], [148, 236, 324, 412], [309, 441, 573, 705]],
                 [[96, 140, 184, 228], [149, 237, 325, 413], [260, 392, 524, 656], [429, 605, 781, 957]],
                 [[192, 280, 368, 456], [253, 385, 517, 649], [372, 548, 724, 900], [549, 769, 989, 1209]],
                 [[288, 420, 552, 684], [357, 533, 709, 885], [484, 704, 924, 1144], [669, 933, 1197, 1461]],
             ],
-            Threat::ClosedFour => [
+            ThreatKind::ClosedFour => [
                 [[78, 435, 630, 715], [309, 723, 868, 277], [628, 649, 424, 512], [486, 541, 673, 805]],
                 [[234, 104, 21, 328], [217, 181, 425, 513], [270, 492, 624, 756], [529, 705, 881, 1057]],
                 [[292, 380, 468, 556], [353, 485, 617, 749], [472, 648, 824, 1000], [649, 869, 1089, 1309]],
                 [[388, 520, 652, 784], [457, 633, 809, 985], [584, 804, 1024, 1244], [769, 1033, 1297, 1561]],
             ],
-            Threat::ThreeFour => [
+            ThreatKind::ThreeFour => [
                 [[1393, 1561, 1658, 1493], [1674, 1608, 1626, 1670], [1641, 1729, 1817, 1905], [1802, 1934, 2066, 2198]],
                 [[45, 507, 1677, 1721], [686, 1730, 1818, 1906], [1753, 1885, 2017, 2149], [1922, 2098, 2274, 2450]],
                 [[1685, 1773, 1861, 1949], [1746, 1878, 2010, 2142], [1865, 2041, 2217, 2393], [2042, 2262, 2482, 2702]],
                 [[1781, 1913, 2045, 2177], [1850, 2026, 2202, 2378], [1977, 2197, 2417, 2637], [2162, 2426, 2690, 2954]],
             ],
-            Threat::ForkFour => [
+            ThreatKind::ForkFour => [
                 [[874, 177, 387, 387], [471, 476, 520, 564], [535, 623, 711, 799], [696, 828, 960, 1092]],
                 [[378, 421, 234, 491], [425, 157, 296, 800], [278, 779, 911, 1043], [816, 992, 1168, 1344]],
                 [[0, 667, 755, 843], [640, 772, 904, 1036], [759, 935, 1111, 1287], [936, 1156, 1376, 1596]],
                 [[675, 807, 939, 1071], [744, 920, 1096, 1272], [871, 1091, 1311, 1531], [1056, 1320, 1584, 1848]],
             ],
-            Threat::Five => [
+            ThreatKind::Five => [
                 [[1600, 1600, 1600, 1600], [1645, 1689, 1733, 1777], [1748, 1836, 1924, 2012], [1909, 2041, 2173, 2305]],
                 [[1696, 1740, 1784, 1828], [1749, 1837, 1925, 2013], [1860, 1992, 2124, 2256], [2029, 2205, 2381, 2557]],
                 [[1792, 1880, 1968, 2056], [1853, 1985, 2117, 2249], [1972, 2148, 2324, 2500], [2149, 2369, 2589, 2809]],
@@ -578,43 +419,43 @@ const fn point_values<const R: RuleKind>(threat: Threat, color: Color) -> Suppor
             ],
         },
         (RuleKind::Renju, Color::White) => match threat {
-            Threat::Quiet => [
+            ThreatKind::Quiet => [
                 [[0, 11, 39, 30], [18, 113, 155, 14], [151, 265, 46, 382], [165, 462, 528, 660]],
                 [[64, 108, 152, 196], [102, 190, 278, 366], [198, 330, 462, 594], [352, 528, 704, 880]],
                 [[128, 216, 304, 392], [174, 306, 438, 570], [278, 454, 630, 806], [440, 660, 880, 1100]],
                 [[192, 324, 456, 588], [246, 422, 598, 774], [358, 578, 798, 1018], [528, 792, 1056, 1320]],
             ],
-            Threat::OpenThree => [
+            ThreatKind::OpenThree => [
                 [[100, 170, 252, 258], [208, 211, 67, 209], [87, 275, 356, 444], [320, 473, 605, 737]],
                 [[128, 172, 216, 260], [181, 269, 357, 445], [292, 424, 556, 688], [461, 637, 813, 989]],
                 [[224, 312, 400, 488], [285, 417, 549, 681], [404, 580, 756, 932], [581, 801, 1021, 1241]],
                 [[320, 452, 584, 716], [389, 565, 741, 917], [516, 736, 956, 1176], [701, 965, 1229, 1493]],
             ],
-            Threat::DoubleThree => [
+            ThreatKind::DoubleThree => [
                 [[95, 0, 284, 0], [74, 0, 133, 177], [148, 236, 324, 412], [309, 441, 573, 705]],
                 [[96, 140, 184, 228], [149, 237, 325, 413], [260, 392, 524, 656], [429, 605, 781, 957]],
                 [[192, 280, 368, 456], [253, 385, 517, 649], [372, 548, 724, 900], [549, 769, 989, 1209]],
                 [[288, 420, 552, 684], [357, 533, 709, 885], [484, 704, 924, 1144], [669, 933, 1197, 1461]],
             ],
-            Threat::ClosedFour => [
+            ThreatKind::ClosedFour => [
                 [[110, 407, 610, 715], [341, 715, 868, 277], [630, 649, 424, 512], [486, 541, 673, 805]],
                 [[232, 92, 17, 328], [217, 179, 425, 513], [270, 492, 624, 756], [529, 705, 881, 1057]],
                 [[292, 380, 468, 556], [353, 485, 617, 749], [472, 648, 824, 1000], [649, 869, 1089, 1309]],
                 [[388, 520, 652, 784], [457, 633, 809, 985], [584, 804, 1024, 1244], [769, 1033, 1297, 1561]],
             ],
-            Threat::ThreeFour => [
+            ThreatKind::ThreeFour => [
                 [[1385, 1557, 1658, 1493], [1674, 1608, 1626, 1670], [1641, 1729, 1817, 1905], [1802, 1934, 2066, 2198]],
                 [[45, 507, 1677, 1721], [686, 1730, 1818, 1906], [1753, 1885, 2017, 2149], [1922, 2098, 2274, 2450]],
                 [[1685, 1773, 1861, 1949], [1746, 1878, 2010, 2142], [1865, 2041, 2217, 2393], [2042, 2262, 2482, 2702]],
                 [[1781, 1913, 2045, 2177], [1850, 2026, 2202, 2378], [1977, 2197, 2417, 2637], [2162, 2426, 2690, 2954]],
             ],
-            Threat::ForkFour => [
+            ThreatKind::ForkFour => [
                 [[876, 177, 387, 387], [471, 476, 520, 564], [535, 623, 711, 799], [696, 828, 960, 1092]],
                 [[370, 413, 230, 491], [425, 157, 296, 800], [278, 779, 911, 1043], [816, 992, 1168, 1344]],
                 [[0, 667, 755, 843], [640, 772, 904, 1036], [759, 935, 1111, 1287], [936, 1156, 1376, 1596]],
                 [[675, 807, 939, 1071], [744, 920, 1096, 1272], [871, 1091, 1311, 1531], [1056, 1320, 1584, 1848]],
             ],
-            Threat::Five => [
+            ThreatKind::Five => [
                 [[1600, 1600, 1600, 1600], [1645, 1689, 1733, 1777], [1748, 1836, 1924, 2012], [1909, 2041, 2173, 2305]],
                 [[1696, 1740, 1784, 1828], [1749, 1837, 1925, 2013], [1860, 1992, 2124, 2256], [2029, 2205, 2381, 2557]],
                 [[1792, 1880, 1968, 2056], [1853, 1985, 2117, 2249], [1972, 2148, 2324, 2500], [2149, 2369, 2589, 2809]],
@@ -622,43 +463,43 @@ const fn point_values<const R: RuleKind>(threat: Threat, color: Color) -> Suppor
             ],
         },
         (RuleKind::Gomoku | RuleKind::Freestyle, _) => match threat {
-            Threat::Quiet => [
+            ThreatKind::Quiet => [
                 [[0, 0, 1, 0], [0, 58, 76, 0], [62, 80, 0, 382], [163, 469, 528, 660]],
                 [[64, 108, 152, 196], [102, 190, 278, 366], [198, 330, 462, 594], [352, 528, 704, 880]],
                 [[128, 216, 304, 392], [174, 306, 438, 570], [278, 454, 630, 806], [440, 660, 880, 1100]],
                 [[192, 324, 456, 588], [246, 422, 598, 774], [358, 578, 798, 1018], [528, 792, 1056, 1320]],
             ],
-            Threat::OpenThree => [
+            ThreatKind::OpenThree => [
                 [[5, 30, 54, 223], [161, 126, 56, 209], [8, 272, 356, 444], [320, 473, 605, 737]],
                 [[128, 172, 216, 260], [181, 269, 357, 445], [292, 424, 556, 688], [461, 637, 813, 989]],
                 [[224, 312, 400, 488], [285, 417, 549, 681], [404, 580, 756, 932], [581, 801, 1021, 1241]],
                 [[320, 452, 584, 716], [389, 565, 741, 917], [516, 736, 956, 1176], [701, 965, 1229, 1493]],
             ],
-            Threat::DoubleThree => [
+            ThreatKind::DoubleThree => [
                 [[0, 0, 284, 0], [68, 0, 133, 177], [148, 236, 324, 412], [309, 441, 573, 705]],
                 [[96, 140, 184, 228], [149, 237, 325, 413], [260, 392, 524, 656], [429, 605, 781, 957]],
                 [[192, 280, 368, 456], [253, 385, 517, 649], [372, 548, 724, 900], [549, 769, 989, 1209]],
                 [[288, 420, 552, 684], [357, 533, 709, 885], [484, 704, 924, 1144], [669, 933, 1197, 1461]],
             ],
-            Threat::ClosedFour => [
+            ThreatKind::ClosedFour => [
                 [[100, 403, 539, 714], [321, 706, 860, 277], [694, 649, 424, 512], [486, 541, 673, 805]],
                 [[222, 83, 0, 328], [126, 174, 425, 513], [270, 492, 624, 756], [529, 705, 881, 1057]],
                 [[292, 380, 468, 556], [353, 485, 617, 749], [472, 648, 824, 1000], [649, 869, 1089, 1309]],
                 [[388, 520, 652, 784], [457, 633, 809, 985], [584, 804, 1024, 1244], [769, 1033, 1297, 1561]],
             ],
-            Threat::ThreeFour => [
+            ThreatKind::ThreeFour => [
                 [[1457, 1600, 1658, 1493], [1667, 1608, 1626, 1670], [1641, 1729, 1817, 1905], [1802, 1934, 2066, 2198]],
                 [[0, 507, 1677, 1721], [686, 1730, 1818, 1906], [1753, 1885, 2017, 2149], [1922, 2098, 2274, 2450]],
                 [[1685, 1773, 1861, 1949], [1746, 1878, 2010, 2142], [1865, 2041, 2217, 2393], [2042, 2262, 2482, 2702]],
                 [[1781, 1913, 2045, 2177], [1850, 2026, 2202, 2378], [1977, 2197, 2417, 2637], [2162, 2426, 2690, 2954]],
             ],
-            Threat::ForkFour => [
+            ThreatKind::ForkFour => [
                 [[822, 177, 387, 387], [471, 476, 520, 564], [535, 623, 711, 799], [696, 828, 960, 1092]],
                 [[259, 215, 155, 491], [338, 123, 296, 800], [278, 779, 911, 1043], [816, 992, 1168, 1344]],
                 [[0, 667, 755, 843], [640, 772, 904, 1036], [759, 935, 1111, 1287], [936, 1156, 1376, 1596]],
                 [[675, 807, 939, 1071], [744, 920, 1096, 1272], [871, 1091, 1311, 1531], [1056, 1320, 1584, 1848]],
             ],
-            Threat::Five => [
+            ThreatKind::Five => [
                 [[1600, 1600, 1600, 1600], [1645, 1689, 1733, 1777], [1748, 1836, 1924, 2012], [1909, 2041, 2173, 2305]],
                 [[1696, 1740, 1784, 1828], [1749, 1837, 1925, 2013], [1860, 1992, 2124, 2256], [2029, 2205, 2381, 2557]],
                 [[1792, 1880, 1968, 2056], [1853, 1985, 2117, 2249], [1972, 2148, 2324, 2500], [2149, 2369, 2589, 2809]],

@@ -1,4 +1,3 @@
-use crate::bitfield::Bitfield;
 use crate::notation::color::{Color, ColorContainer};
 use crate::notation::direction::Direction;
 use crate::notation::pos;
@@ -289,22 +288,5 @@ impl Slices {
     #[inline]
     pub fn descending_slice_mut(&mut self, pos: Pos) -> Option<&mut Slice> {
         Self::descending_slice_idx(pos).map(|idx| &mut self.descending_slices[idx])
-    }
-
-    pub fn bitfield(&self) -> ColorContainer<Bitfield> {
-        self.horizontal_slices.iter()
-            .enumerate()
-            .fold(
-                ColorContainer::splat(Bitfield::empty()),
-                |mut bitfield_container, (row_idx, slice)| {
-                      for col_idx in 0..pos::BOARD_WIDTH {
-                          if let Some(color) = slice.stone_kind(col_idx) {
-                              bitfield_container[color].set(Pos::from_cartesian(row_idx as u8, col_idx));
-                          }
-                      }
-
-                      bitfield_container
-                }
-            )
     }
 }

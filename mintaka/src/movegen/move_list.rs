@@ -6,6 +6,7 @@ pub struct MainMoveEntry {
     pub pos: Pos,
     pub score: i16,
     pub history_score: Option<i16>,
+    pub policy_bonus: i16,
     pub lp_quiet: bool,
 }
 
@@ -21,7 +22,7 @@ pub trait MoveEntry: Copy {
 
 impl MoveEntry for MainMoveEntry {
     fn ordering_score(&self) -> i16 {
-        self.score
+        self.score.saturating_add(self.policy_bonus)
     }
 }
 
@@ -37,7 +38,7 @@ pub type EndgameMoveList = MoveList<EndgameMoveEntry, { pos::BOARD_SIZE }>;
 
 #[derive(Debug)]
 pub struct MoveList<E: MoveEntry, const N: usize> {
-    moves: [E; N],
+    pub moves: [E; N],
     top: usize,
 }
 
@@ -78,7 +79,7 @@ impl<E: MoveEntry, const N: usize> MoveList<E, N> {
         self.top = top;
     }
 
-    pub fn consume_best(&mut self) -> Option<E> {
+    pub fn find_best_index(&mut self) -> Option<usize> {
         if self.top == 0 {
             return None;
         }
@@ -93,9 +94,21 @@ impl<E: MoveEntry, const N: usize> MoveList<E, N> {
             }
         }
 
-        self.top -= 1;
-        self.moves.swap(best_idx, self.top);
+        Some(best_idx)
+    }
+    
+    pub fn consume_best(&mut self) -> Option<E> {
+        let index = self.find_best_index()?;
+        
+        let entry = self.moves[index];
+        
+        self.consume_index(index);
 
-        Some(self.moves[self.top])
+        Some(entry)
+    }
+    
+    pub fn consume_index(&mut self, index: usize) {
+        self.top -= 1;
+        self.moves.swap(index, self.top);
     }
 }

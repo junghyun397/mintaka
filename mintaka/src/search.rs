@@ -1,9 +1,10 @@
+use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTEntry, TTEntryBucketProbe};
 use crate::movegen::move_generator;
 use crate::movegen::move_list::MainMoveEntry;
-use crate::movegen::move_picker::{MovePicker, ThreatKind};
+use crate::movegen::move_picker::{MovePicker, ThreatComplexKind};
 use crate::params;
 use crate::principal_variation::PrincipalVariation;
 use crate::protocol::response::Response;
@@ -165,7 +166,7 @@ pub fn iterative_deepening<const R: RuleKind, TH: ThreadType>(
     result
 }
 
-fn partial_root_result(root_moves: &Vec<RootMove>, depth: Depth, completed: SearchResult) -> SearchResult {
+fn partial_root_result(root_moves: &[RootMove], depth: Depth, completed: SearchResult) -> SearchResult {
     root_moves.iter()
         .find(|root_move|
             root_move.depth == depth
@@ -357,7 +358,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let fork_four_field = state.board.patterns.effective_fork_four_field(!state.board.player_color);
 
         if !fork_four_field.is_empty() {
-            break 'threat_kind Some(ThreatKind::ForkFour(
+            break 'threat_kind Some(ThreatComplexKind::ForkFour(
                 fork_four_field | state.board.patterns.indexes[!state.board.player_color].closed_fours
             ));
         }
@@ -373,7 +374,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                     | state.board.patterns.indexes[!state.board.player_color].closed_fours)
             };
 
-            break 'threat_kind responses.map(ThreatKind::ForkThreeFour);
+            break 'threat_kind responses.map(ThreatComplexKind::ForkThreeFour);
         }
 
         None
@@ -510,6 +511,8 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     };
 
     let mut move_picker = MovePicker::init_new(tt_move, td.killers[td.ply], threat_kind);
+    move_picker.set_policy(NT::IS_PV || depth_left >= Depth::from_i32(4));
+
     'position_search: while let Some(MainMoveEntry { pos, score: move_score, history_score, .. }) = move_picker.next(td, state) {
         if !state.board.is_legal_move(pos) {
             continue;
@@ -522,7 +525,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         moves_made += 1;
 
         let policy_score = if move_score >= move_generator::KILLER_MOVE_SCORE {
-            td.evaluator.ordering_score(&state.board, pos)
+            pattern_ordering::score(&state.board, pos)
         } else {
             move_score
         };

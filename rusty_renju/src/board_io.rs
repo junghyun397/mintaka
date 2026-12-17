@@ -268,7 +268,7 @@ impl<const R: RuleKind> Board<R> {
         BoardDescribe {
             hash_key: self.hash_key,
             player_color: self.player_color,
-            bitfield: self.slices.bitfield(),
+            bitfield: self.stone_fields,
             five_pos: self.patterns.five_pos,
             field: self.export_items(),
             winner: self.find_global_winning_moves(),
@@ -441,7 +441,7 @@ impl<const R: RuleKind> From<&Board<R>> for BoardData {
             rule_kind: R,
             hash_key: board.hash_key,
             player_color: board.player_color,
-            bitfield: board.slices.bitfield()
+            bitfield: board.stone_fields
         }
     }
 }

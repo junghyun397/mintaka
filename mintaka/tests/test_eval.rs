@@ -2,6 +2,7 @@
 mod test_eval {
     use indoc::indoc;
     use mintaka::eval::evaluator::ActiveEvaluator;
+    use mintaka::eval::pattern_ordering;
     use mintaka::game_state::GameState;
     use rusty_renju::board;
     use rusty_renju::notation::pos;
@@ -26,7 +27,7 @@ mod test_eval {
         let mut ordering_scores = [f32::NAN; pos::BOARD_SIZE];
 
         for pos in movegen_field.iter_hot_pos() {
-            ordering_scores[pos.idx_usize()] = evaluator.ordering_score(&state.board, pos) as f32;
+            ordering_scores[pos.idx_usize()] = pattern_ordering::score(&state.board, pos) as f32;
             let mut state = *state;
             let mut evaluator = evaluator.clone();
 

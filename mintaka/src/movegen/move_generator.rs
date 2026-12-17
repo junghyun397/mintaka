@@ -1,3 +1,4 @@
+use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList, MainMoveEntry, MainMoveList};
 use crate::search_endgame::ThreatSearchKind;
@@ -121,7 +122,7 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: ThreatSearchKind>
     let mut moves = EndgameMoveList::empty();
 
     let indexes = &state.board.patterns.indexes[state.board.player_color];
-    let mut field = indexes.closed_fours | indexes.fork_fours;
+    let mut field = indexes.fours();
 
     if T == ThreatSearchKind::VCT {
         field |= indexes.open_threes;
@@ -135,14 +136,13 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: ThreatSearchKind>
 }
 
 pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, const FILTER: u8>(
-    td: &ThreadData<R, impl ThreadType>,
     state: &GameState<R>,
     recent_four: Pos,
 ) -> EndgameMoveList {
     let mut moves = EndgameMoveList::empty();
 
     let indexes = &state.board.patterns.indexes[state.board.player_color];
-    let mut field = indexes.closed_fours | indexes.fork_fours;
+    let mut field = indexes.fours();
 
     if T == ThreatSearchKind::VCT {
         field |= indexes.open_threes;
@@ -159,7 +159,7 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, cons
 
         moves.push(EndgameMoveEntry {
             pos,
-            score: td.evaluator.ordering_score(&state.board, pos),
+            score: pattern_ordering::score(&state.board, pos),
         });
     }
 
@@ -168,7 +168,7 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, cons
 
 pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     buffer: &mut MainMoveList,
-    td: &ThreadData<R, impl ThreadType>,
+    td: &mut ThreadData<R, impl ThreadType>,
     state: &GameState<R>,
     field: Bitfield,
 ) {
@@ -204,7 +204,7 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
             history_score / QUIET_HISTORY_DIVISOR
         };
 
-        let mut score = td.evaluator.ordering_score(&state.board, pos)
+        let mut score = pattern_ordering::score(&state.board, pos)
             + history_bonus;
 
         if use_history && counter_move == Some(pos) {
@@ -219,6 +219,7 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
             pos,
             score,
             history_score: Some(history_score),
+            policy_bonus: 0,
             lp_quiet,
         });
     }

@@ -1,3 +1,4 @@
+use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTEntry, TTEntryBucketProbe};
@@ -447,14 +448,14 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             let mut moves = generate_full_endgame_moves::<R, { ThreatSearchKind::VCF }>(state);
 
             for entry in moves.iter_mut() {
-                entry.score = td.evaluator.ordering_score(&state.board, entry.pos);
+                entry.score = pattern_ordering::score(&state.board, entry.pos);
             }
 
             moves
         } else {
             if vcf_ply < 8 {
                 generate_endgame_moves::<R, { ThreatSearchKind::VCF }, { pattern::NONE }>(
-                    td, state, center_move,
+                    state, center_move,
                 )
             } else {
                 generate_endgame_moves::<
@@ -462,7 +463,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                     { ThreatSearchKind::VCF },
                     { pattern::OPEN_THREE | pattern::POTENTIAL_FOUR | pattern::POTENTIAL_THREE }
                 >(
-                    td, state, center_move,
+                    state, center_move,
                 )
             }
         };
@@ -567,7 +568,6 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 {
                     let (artifact, recovery_state) = state.play_mut(response_pos);
                     td.push_ply(response_pos, recovery_state);
-
                     td.evaluator.play(&state.board, artifact, response_pos.into());
                 }
 

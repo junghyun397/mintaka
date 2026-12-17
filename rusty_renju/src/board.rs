@@ -5,6 +5,7 @@ use crate::notation::direction::{Direction, DirectionContainer};
 use crate::notation::pos::{MaybePos, Pos};
 use crate::notation::rule::RuleKind;
 use crate::pattern::{CLOSED_FOUR_SINGLE, Patterns};
+use crate::pattern_index::PatternIndex;
 use crate::slice::{Slice, Slices};
 use crate::slice_pattern;
 use crate::utils::empty::Empty;
@@ -22,13 +23,13 @@ pub struct Board<const R: RuleKind> {
     pub slices: Slices,
     pub patterns: Patterns<R>,
     pub hot_field: Bitfield,
+    pub stone_fields: ColorContainer<Bitfield>,
     pub hash_key: HashKey,
 }
 
 impl<const R: RuleKind> PartialEq for Board<R> {
     fn eq(&self, other: &Self) -> bool {
-        self.slices.bitfield() == other.slices.bitfield()
-            && self.hash_key == other.hash_key
+        self.hash_key == other.hash_key && self.stone_fields == other.stone_fields
     }
 }
 
@@ -46,6 +47,7 @@ impl<const R: RuleKind> Empty for Board<R> {
             slices: Slices::EMPTY,
             patterns: Patterns::empty(),
             hot_field: Bitfield::empty(),
+            stone_fields: ColorContainer::empty(),
             hash_key: HashKey::empty(),
         }
     }
@@ -56,20 +58,40 @@ pub enum MoveType {
     Set, Unset
 }
 
-pub type MoveArtifact = ColorContainer<DirectionContainer<u16>>;
+#[derive(Debug, Copy, Clone)]
+pub struct MoveArtifact {
+    pub directions: ColorContainer<DirectionContainer<u16>>,
+    pub positions: Bitfield,
+}
+
+impl Empty for MoveArtifact {
+    fn empty() -> Self {
+        Self::EMPTY
+    }
+}
 
 #[derive(Debug, Copy, Clone)]
 pub struct UndoCache {
     pub slices: ColorContainer<DirectionContainer<slice_pattern::SlicePattern>>,
     pub changed: MoveArtifact,
-    pub bitmaps: MoveArtifact,
+    pub bitmaps: ColorContainer<DirectionContainer<u16>>,
+    indexes: ColorContainer<PatternIndex>,
+    five_pos: ColorContainer<[MaybePos; 2]>,
+    candidate_overline_field: Bitfield,
+    candidate_forbidden_field: Bitfield,
+    forbidden_field: Bitfield,
 }
 
 impl UndoCache {
     pub const EMPTY: Self = Self {
         slices: ColorContainer::splat(DirectionContainer::splat(slice_pattern::SlicePattern::EMPTY)),
-        changed: ColorContainer::splat(DirectionContainer::splat(0)),
+        changed: MoveArtifact::EMPTY,
         bitmaps: ColorContainer::splat(DirectionContainer::splat(0)),
+        indexes: ColorContainer::splat(PatternIndex::EMPTY),
+        five_pos: ColorContainer::splat([MaybePos::NONE; 2]),
+        candidate_overline_field: Bitfield::ZERO_FILLED,
+        candidate_forbidden_field: Bitfield::ZERO_FILLED,
+        forbidden_field: Bitfield::ZERO_FILLED,
     };
 }
 
@@ -93,7 +115,13 @@ impl<const R: RuleKind> Board<R> {
     }
 
     pub fn stone_kind(&self, pos: Pos) -> Option<Color> {
-        self.slices.horizontal_slices[pos.row_usize()].stone_kind(pos.col())
+        self.hot_field.is_hot(pos).then(||
+            if self.stone_fields[Color::Black].is_hot(pos) {
+                Color::Black
+            } else {
+                Color::White
+            }
+        )
     }
 
     pub fn set(mut self, pos: Pos) -> Self {
@@ -111,34 +139,36 @@ impl<const R: RuleKind> Board<R> {
         self
     }
 
-    pub fn set_mut<U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
+    fn add_stone(&mut self, color: Color, pos: Pos) {
         self.stones += 1;
         self.hot_field.set(pos);
+        self.stone_fields[color].set(pos);
+        self.hash_key = self.hash_key.set(color, pos);
+    }
+
+    fn undo_stone(&mut self, pos: Pos) {
+        self.player_color = !self.player_color;
+        self.stones -= 1;
+        self.hot_field.unset(pos);
+        self.stone_fields[self.player_color].unset(pos);
         self.hash_key = self.hash_key.set(self.player_color, pos);
+    }
 
+    pub fn set_mut<U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
+        self.add_stone(self.player_color, pos);
         let result = self.incremental_update::<{ MoveType::Set }, U>(pos);
-
         self.player_color = !self.player_color;
 
         result
     }
 
     pub fn unset_mut<U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
-        self.player_color = !self.player_color;
-
-        self.stones -= 1;
-        self.hot_field.unset(pos);
-        self.hash_key = self.hash_key.set(self.player_color, pos);
-
+        self.undo_stone(pos);
         self.incremental_update::<{ MoveType::Unset }, U>(pos)
     }
 
     pub fn restore_mut(&mut self, pos: Pos, cache: &UndoCache) -> MoveArtifact {
-        self.player_color = !self.player_color;
-        self.stones -= 1;
-        self.hot_field.unset(pos);
-        self.hash_key = self.hash_key.set(self.player_color, pos);
-
+        self.undo_stone(pos);
         self.restore_update(pos, cache)
     }
 
@@ -160,9 +190,7 @@ impl<const R: RuleKind> Board<R> {
         for &pos in moves {
             if let Some(pos) = pos.ok() {
                 self.slices.set(player, pos);
-                self.hot_field.set(pos);
-                self.hash_key = self.hash_key.set(player, pos);
-                self.stones += 1;
+                self.add_stone(player, pos);
             } else {
                 self.hash_key = self.hash_key.switch();
             }
@@ -181,9 +209,7 @@ impl<const R: RuleKind> Board<R> {
         for (color, bitfield) in stones.iter() {
             for pos in bitfield.iter_hot_pos() {
                 self.slices.set(color, pos);
-                self.hot_field.set(pos);
-                self.hash_key = self.hash_key.set(color, pos);
-                self.stones += 1;
+                self.add_stone(color, pos);
                 hash_player = !hash_player;
             }
         }
@@ -205,23 +231,31 @@ impl<const R: RuleKind> Board<R> {
 
     fn incremental_update<const M: MoveType, U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
         let mut update = U::EMPTY;
+        update.record_patterns(&self.patterns);
+
+        let mut artifact = MoveArtifact {
+            positions: Bitfield::unit(pos),
+            ..MoveArtifact::EMPTY
+        };
+        let overlines = self.patterns.candidate_overline_field;
+        let forbidden = self.patterns.forbidden_field;
 
         macro_rules! update_by_slice_each_color {
             ($color:expr,$direction:expr,$slice:expr) => {
                 update.record_slice::<R, { $color }, { $direction }>(&self.patterns, $slice);
 
-                let unit_artifact = match (
+                artifact.directions[$color][$direction] = match (
                     $slice.pattern_bitmap[$color] != 0,
                     $slice.has_potential_pattern::<{ $color }>(),
                 ) {
-                    (_, true) =>
-                        self.patterns.update_pattern_with_slice::<{ $color }, { $direction }>($slice),
-                    (true, false) =>
-                        self.patterns.clear_pattern_with_slice::<{ $color }, { $direction }>($slice),
+                    (_, true) => self.patterns.update_pattern_with_slice::<{ $color }, { $direction }>(
+                        $slice, &mut artifact.positions,
+                    ),
+                    (true, false) => self.patterns.clear_pattern_with_slice::<{ $color }, { $direction }>(
+                        $slice, &mut artifact.positions,
+                    ),
                     _ => 0
                 };
-
-                update.record_artifact::<{ $color }, { $direction }>(unit_artifact);
             }
         }
 
@@ -269,26 +303,25 @@ impl<const R: RuleKind> Board<R> {
         update_color!(Color::Black);
         update_color!(Color::White);
 
-        self.validate_five();
+        self.validate_patterns::<M>();
 
         if R == RuleKind::Renju {
-            self.validate_overlines::<M>();
-            self.validate_forbidden_moves();
+            artifact.positions |= forbidden ^ self.patterns.forbidden_field;
+            artifact.positions |= overlines ^ self.patterns.candidate_overline_field;
         }
 
+        update.record_artifact(artifact);
         update
     }
 
     fn restore_update(&mut self, pos: Pos, cache: &UndoCache) -> MoveArtifact {
-        let mut artifact = MoveArtifact::empty();
-
         macro_rules! restore_slice {
             ($slice:expr,$direction:expr,$slice_idx:expr) => {{
                 let slice = $slice;
                 slice.unset_mut(self.player_color, $slice_idx);
-                artifact[Color::Black][$direction] = self.patterns
+                self.patterns
                     .restore_pattern_with_slice::<{ Color::Black }, { $direction }>(slice, cache);
-                artifact[Color::White][$direction] = self.patterns
+                self.patterns
                     .restore_pattern_with_slice::<{ Color::White }, { $direction }>(slice, cache);
             }};
         }
@@ -304,24 +337,35 @@ impl<const R: RuleKind> Board<R> {
             restore_slice!(slice, Direction::Descending, slice_idx);
         }
 
+        self.patterns.indexes = cache.indexes;
+        self.patterns.five_pos = cache.five_pos;
+        self.patterns.candidate_overline_field = cache.candidate_overline_field;
+        self.patterns.candidate_forbidden_field = cache.candidate_forbidden_field;
+        self.patterns.forbidden_field = cache.forbidden_field;
+
+        cache.changed
+    }
+
+    fn validate_patterns<const M: MoveType>(&mut self) {
         self.validate_five();
+
         if R == RuleKind::Renju {
-            self.validate_overlines::<{ MoveType::Unset }>();
+            self.validate_overlines::<M>();
             self.validate_forbidden_moves();
         }
-
-        artifact
     }
 
     fn full_update(&mut self) {
+        let mut positions = Bitfield::ZERO_FILLED;
+
         macro_rules! update_by_slice {
             ($slice:expr,$direction:expr) => {{
                 if $slice.has_potential_pattern::<{ Color::Black }>() {
-                    self.patterns.update_pattern_with_slice::<{ Color::Black }, { $direction }>($slice);
+                    self.patterns.update_pattern_with_slice::<{ Color::Black }, { $direction }>($slice, &mut positions);
                 }
 
                 if $slice.has_potential_pattern::<{ Color::White }>() {
-                    self.patterns.update_pattern_with_slice::<{ Color::White }, { $direction }>($slice);
+                    self.patterns.update_pattern_with_slice::<{ Color::White }, { $direction }>($slice, &mut positions);
                 }
             }};
         }
@@ -342,12 +386,7 @@ impl<const R: RuleKind> Board<R> {
             update_by_slice!(descending_slice, Direction::Descending);
         }
 
-        self.validate_five();
-
-        if R == RuleKind::Renju {
-            self.validate_overlines::<{ MoveType::Unset }>();
-            self.validate_forbidden_moves();
-        }
+        self.validate_patterns::<{ MoveType::Unset }>();
     }
 
     fn validate_five(&mut self) {
@@ -588,13 +627,15 @@ impl<const R: RuleKind> Board<R> {
 pub trait IncrementalUpdate {
     const EMPTY: Self;
 
+    fn record_patterns<const R: RuleKind>(&mut self, _: &Patterns<R>) {}
+
     #[inline(always)]
     fn record_slice<const R: RuleKind, const C: Color, const D: Direction>(
         &mut self, _: &Patterns<R>, _: &Slice,
     ) {}
 
     #[inline(always)]
-    fn record_artifact<const C: Color, const D: Direction>(&mut self, _: u16) {}
+    fn record_artifact(&mut self, _: MoveArtifact) {}
 }
 
 impl IncrementalUpdate for () {
@@ -602,29 +643,40 @@ impl IncrementalUpdate for () {
 }
 
 impl IncrementalUpdate for MoveArtifact {
-    const EMPTY: Self = ColorContainer::splat(DirectionContainer::splat(0));
+    const EMPTY: Self = Self {
+        directions: ColorContainer::splat(DirectionContainer::splat(0)),
+        positions: Bitfield::ZERO_FILLED,
+    };
 
     #[inline(always)]
-    fn record_artifact<const C: Color, const D: Direction>(&mut self, artifact: u16) {
-        self[C][D] = artifact;
+    fn record_artifact(&mut self, artifact: MoveArtifact) {
+        *self = artifact;
     }
 }
 
 impl IncrementalUpdate for (MoveArtifact, UndoCache) {
     const EMPTY: Self = (MoveArtifact::EMPTY, UndoCache::EMPTY);
 
+    fn record_patterns<const R: RuleKind>(&mut self, patterns: &Patterns<R>) {
+        self.1.indexes = patterns.indexes;
+        self.1.five_pos = patterns.five_pos;
+        self.1.candidate_overline_field = patterns.candidate_overline_field;
+        self.1.candidate_forbidden_field = patterns.candidate_forbidden_field;
+        self.1.forbidden_field = patterns.forbidden_field;
+    }
+
     #[inline(always)]
     fn record_slice<const R: RuleKind, const C: Color, const D: Direction>(
         &mut self, patterns: &Patterns<R>, slice: &Slice,
     ) {
-        self.1.slices[C][D] = patterns.indexes[C].slice_pattern::<D>(slice.idx);
+        self.1.slices[C][D] = patterns.slices[C].get::<D>(slice.idx);
         self.1.bitmaps[C][D] = slice.pattern_bitmap[C];
     }
 
     #[inline(always)]
-    fn record_artifact<const C: Color, const D: Direction>(&mut self, artifact: u16) {
-        self.0[C][D] = artifact;
-        self.1.changed[C][D] = artifact;
+    fn record_artifact(&mut self, artifact: MoveArtifact) {
+        self.0 = artifact;
+        self.1.changed = artifact;
     }
 }
 

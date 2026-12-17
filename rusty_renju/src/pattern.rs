@@ -4,7 +4,7 @@ use crate::notation::color::{AlignedColorContainer, Color, ColorContainer};
 use crate::notation::direction::{Direction, DirectionContainer};
 use crate::notation::pos::{MaybePos, Pos};
 use crate::notation::rule::{ForbiddenKind, RuleKind};
-use crate::pattern_index::PatternIndex;
+use crate::pattern_index::{PatternIndex, SlicePatterns};
 use crate::slice::Slice;
 use crate::slice_pattern::SlicePattern;
 use crate::utils::empty::Empty;
@@ -154,30 +154,30 @@ impl Pattern {
         u32::from(*self) & mask
     }
 
-    pub fn threat(&self) -> Threat {
+    pub fn threat(&self) -> ThreatKind {
         let closed_fours = self.count_closed_four();
         let open_threes = self.count_open_three();
 
         if self.has_five() {
-            Threat::Five
+            ThreatKind::Five
         } else if self.has_open_four() || closed_fours > 1 {
-            Threat::ForkFour
+            ThreatKind::ForkFour
         } else if closed_fours != 0 && open_threes != 0 {
-            Threat::ThreeFour
+            ThreatKind::ThreeFour
         } else if closed_fours != 0 {
-            Threat::ClosedFour
+            ThreatKind::ClosedFour
         } else if open_threes > 1 {
-            Threat::DoubleThree
+            ThreatKind::DoubleThree
         } else if open_threes != 0 {
-            Threat::OpenThree
+            ThreatKind::OpenThree
         } else {
-            Threat::Quiet
+            ThreatKind::Quiet
         }
     }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Threat {
+pub enum ThreatKind {
     Quiet,
     OpenThree,
     DoubleThree,
@@ -187,7 +187,7 @@ pub enum Threat {
     Five,
 }
 
-impl Threat {
+impl ThreatKind {
     pub const ALL: [Self; 7] = [
         Self::Quiet, Self::OpenThree, Self::DoubleThree, Self::ClosedFour,
         Self::ThreeFour, Self::ForkFour, Self::Five,
@@ -197,7 +197,8 @@ impl Threat {
 #[derive(Debug, Copy, Clone)]
 pub struct Patterns<const R: RuleKind> {
     pub field: AlignedColorContainer<[Pattern; PATTERN_SIZE]>,
-    pub indexes: ColorContainer<PatternIndex<R>>,
+    pub indexes: ColorContainer<PatternIndex>,
+    pub slices: ColorContainer<SlicePatterns>,
     pub five_pos: ColorContainer<[MaybePos; 2]>,
     pub candidate_overline_field: Bitfield,
     pub candidate_forbidden_field: Bitfield,
@@ -208,7 +209,8 @@ impl<const R: RuleKind> Empty for Patterns<R> {
     fn empty() -> Self {
         Self {
             field: unsafe { std::mem::zeroed() },
-            indexes: ColorContainer::splat(PatternIndex::empty()),
+            indexes: ColorContainer::splat(PatternIndex::EMPTY),
+            slices: ColorContainer::splat(SlicePatterns::EMPTY),
             five_pos: ColorContainer::splat([MaybePos::NONE, MaybePos::NONE]),
             candidate_overline_field: Bitfield::ZERO_FILLED,
             candidate_forbidden_field: Bitfield::ZERO_FILLED,
@@ -236,13 +238,13 @@ impl<const R: RuleKind> Patterns<R> {
     }
 
     pub fn effective_fork_four_field(&self, color: Color) -> Bitfield {
-        let mut field = self.indexes[color].fork_fours;
+        let index = &self.indexes[color];
 
-        if color == Color::Black {
-            field &= !self.forbidden_field;
+        if R == RuleKind::Renju && color == Color::Black {
+            index.open_fours & !self.forbidden_field
+        } else {
+            index.open_fours | index.double_fours
         }
-
-        field
     }
 
     pub fn effective_fork_three_four_field(&self, color: Color) -> Bitfield {
@@ -256,17 +258,20 @@ impl<const R: RuleKind> Patterns<R> {
     }
 
     #[inline(never)] // reduce I-cache pressure
-    pub fn update_pattern_with_slice<const C: Color, const D: Direction>(&mut self, slice: &mut Slice) -> u16 {
+    pub fn update_pattern_with_slice<const C: Color, const D: Direction>(
+        &mut self, slice: &mut Slice, positions: &mut Bitfield,
+    ) -> u16 {
         let slice_pattern = slice.calculate_slice_pattern::<R, C>();
 
         let touched_bitmask = match (slice.pattern_bitmap[C] == 0, slice_pattern.is_empty()) {
-            (false, true) => self.clear_pattern_with_slice::<C, D>(slice),
+            (false, true) => self.clear_pattern_with_slice::<C, D>(slice, positions),
             (_, false) => {
-                let old_slice_pattern = self.indexes[C].slice_pattern::<D>(slice.idx);
+                let old_slice_pattern = self.slices[C].get::<D>(slice.idx);
                 let changed_bitmask = old_slice_pattern.changed_pattern_bitmap(slice_pattern);
 
+                self.record_fives::<C, D>(slice, slice_pattern);
                 self.apply_slice_pattern::<C, D>(
-                    slice, old_slice_pattern, slice_pattern, slice_pattern.pattern_bitmap(), changed_bitmask,
+                    slice, slice_pattern, slice_pattern.pattern_bitmap(), changed_bitmask, positions,
                 );
 
                 changed_bitmask
@@ -279,33 +284,7 @@ impl<const R: RuleKind> Patterns<R> {
         touched_bitmask
     }
 
-    #[inline(always)]
-    pub fn restore_pattern_with_slice<const C: Color, const D: Direction>(
-        &mut self, slice: &mut Slice, cache: &UndoCache,
-    ) -> u16 {
-        let slice_pattern = cache.slices[C][D];
-        if cache.changed[C][D] == 0
-            && (slice_pattern.patterns & repeat!(FIVE, x16 u128)) == 0
-        {
-            self.update_overline_field::<C, D>(slice);
-            return 0;
-        }
-
-        let old_slice_pattern = self.indexes[C].slice_pattern::<D>(slice.idx);
-        self.apply_slice_pattern::<C, D>(
-            slice, old_slice_pattern, slice_pattern, cache.bitmaps[C][D], cache.changed[C][D],
-        );
-        self.update_overline_field::<C, D>(slice);
-
-        cache.changed[C][D]
-    }
-
-    #[inline(never)]
-    fn apply_slice_pattern<const C: Color, const D: Direction>(
-        &mut self, slice: &mut Slice,
-        old_slice_pattern: SlicePattern, slice_pattern: SlicePattern,
-        pattern_bitmap: u16, changed_bitmask: u16,
-    ) {
+    fn record_fives<const C: Color, const D: Direction>(&mut self, slice: &Slice, slice_pattern: SlicePattern) {
         let mut five_bitmask = slice_pattern.patterns & repeat!(FIVE, x16 u128);
         while five_bitmask != 0 {
             let slice_idx = five_bitmask.trailing_zeros() / 8;
@@ -319,9 +298,30 @@ impl<const R: RuleKind> Patterns<R> {
             self.five_pos[C][1] = self.five_pos[C][0];
             self.five_pos[C][0] = pos.into();
         }
+    }
 
+    #[inline(always)]
+    pub fn restore_pattern_with_slice<const C: Color, const D: Direction>(
+        &mut self, slice: &mut Slice, cache: &UndoCache,
+    ) {
+        if cache.changed.directions[C][D] != 0 {
+            self.apply_slice_pattern::<C, D>(
+                slice,
+                cache.slices[C][D],
+                cache.bitmaps[C][D],
+                cache.changed.directions[C][D],
+                (),
+            );
+        }
+    }
+
+    #[inline(always)]
+    fn apply_slice_pattern<const C: Color, const D: Direction>(
+        &mut self, slice: &mut Slice, slice_pattern: SlicePattern,
+        pattern_bitmap: u16, changed_bitmask: u16, mut update: impl PatternUpdate,
+    ) {
         slice.pattern_bitmap[C] = pattern_bitmap;
-        self.indexes[C].replace_slice_bitmap::<D>(slice.idx, slice_pattern);
+        self.slices[C].set::<D>(slice.idx, slice_pattern);
 
         let slice_patterns = slice_pattern.patterns.to_le_bytes();
 
@@ -332,43 +332,20 @@ impl<const R: RuleKind> Patterns<R> {
             update_bitmask &= update_bitmask - 1;
 
             let board_idx = step_idx!(D, start_idx, slice_idx);
+            let next = slice_patterns[slice_idx];
+            let previous = std::mem::replace(&mut self.field[C][board_idx].0[D], next);
 
-            self.field[C][board_idx].0[D] = slice_patterns[slice_idx];
-
-            if C == Color::Black && R == RuleKind::Renju
-                && self.field[Color::Black][board_idx].is_forbidden_unchecked()
-            {
-                self.candidate_forbidden_field.set_idx(board_idx);
-            }
+            update.record_position::<R, C>(self, board_idx, previous ^ next);
         }
-
-        self.indexes[C]
-            .update_slice_bitfields::<C, D>(&self.field[C], start_idx, old_slice_pattern, slice_pattern);
     }
 
-    #[inline(never)] // reduce I-cache pressure
-    pub fn clear_pattern_with_slice<const C: Color, const D: Direction>(&mut self, slice: &mut Slice) -> u16 {
-        let start_idx = slice.start_pos.idx_usize();
-
-        slice.pattern_bitmap[C] = 0;
-        let old_bitmap = self.indexes[C]
-            .replace_slice_bitmap::<D>(slice.idx, SlicePattern::EMPTY);
-        let changed_bitmask = old_bitmap.changed_pattern_bitmap(SlicePattern::EMPTY);
-
-        let mut clear_mask = changed_bitmask;
-        while clear_mask != 0 {
-            let slice_idx = clear_mask.trailing_zeros() as usize;
-            clear_mask &= clear_mask - 1;
-
-            let board_idx = step_idx!(D, start_idx, slice_idx);
-
-            self.field[C][board_idx].0[D] = 0;
-        }
-
-        self.indexes[C]
-            .update_slice_bitfields::<C, D>(&self.field[C], start_idx, old_bitmap, SlicePattern::EMPTY);
-
-        changed_bitmask
+    #[inline(always)]
+    pub fn clear_pattern_with_slice<const C: Color, const D: Direction>(
+        &mut self, slice: &mut Slice, positions: &mut Bitfield,
+    ) -> u16 {
+        let changed = slice.pattern_bitmap[C];
+        self.apply_slice_pattern::<C, D>(slice, SlicePattern::EMPTY, 0, changed, positions);
+        changed
     }
 
     #[inline(always)]
@@ -384,6 +361,30 @@ impl<const R: RuleKind> Patterns<R> {
                 self.candidate_overline_field.set_idx(board_idx);
                 self.candidate_forbidden_field.set_idx(board_idx);
             }
+        }
+    }
+}
+
+trait PatternUpdate {
+    #[inline(always)]
+    fn record_position<const R: RuleKind, const C: Color>(
+        &mut self, _: &mut Patterns<R>, _: usize, _: u8,
+    ) {}
+}
+
+impl PatternUpdate for () {}
+
+impl PatternUpdate for &mut Bitfield {
+    #[inline(always)]
+    fn record_position<const R: RuleKind, const C: Color>(
+        &mut self, patterns: &mut Patterns<R>, idx: usize, changed: u8,
+    ) {
+        let pattern = patterns.field[C][idx];
+        patterns.indexes[C].update_position(idx, changed, pattern);
+        self.set_idx(idx);
+
+        if C == Color::Black && R == RuleKind::Renju && pattern.is_forbidden_unchecked() {
+            patterns.candidate_forbidden_field.set_idx(idx);
         }
     }
 }
