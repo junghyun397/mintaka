@@ -13,7 +13,7 @@ export type ColorContainer<T> = [T, T];
 export interface BoardData {
 	rule_kind: RuleKind;
 	hash_key: HashKey;
-	player_color: Color;
+	player: Color;
 	bitfield: ColorContainer<Bitfield>;
 }
 
@@ -73,7 +73,7 @@ export interface BoardWinner {
 
 export interface BoardDescribe {
 	hash_key: HashKey;
-	player_color: Color;
+	player: Color;
 	five_pos: ColorContainer<[MaybePos, MaybePos]>;
 	bitfield: ColorContainer<Bitfield>;
 	field: BoardExportItem[];

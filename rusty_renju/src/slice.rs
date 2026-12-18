@@ -3,7 +3,7 @@ use crate::notation::direction::Direction;
 use crate::notation::pos;
 use crate::notation::pos::Pos;
 use crate::utils::empty::Empty;
-use crate::{const_for, const_max, slice_pattern};
+use crate::{assert_struct_sizes, const_for, const_max, slice_pattern};
 
 pub const DIAGONAL_SLICE_AMOUNT: usize = pos::U_BOARD_WIDTH * 2 - 4 - 4 - 1;
 const I_DIAGONAL_SLICE_AMOUNT: isize = DIAGONAL_SLICE_AMOUNT as isize;
@@ -11,6 +11,7 @@ pub const TOTAL_SLICE_AMOUNT: usize = pos::U_BOARD_WIDTH * 2 + DIAGONAL_SLICE_AM
 const DIAGONAL_BOARD_PADDING: isize = 5 - pos::I_BOARD_WIDTH;
 
 #[derive(Debug, Copy, Clone)]
+#[repr(C, align(16))]
 pub struct Slice {
     pub idx: u8,
     pub length: u8,
@@ -18,7 +19,10 @@ pub struct Slice {
     pub start_pos: Pos,
     pub stones: ColorContainer<u16>,
     pub pattern_bitmap: ColorContainer<u16>,
+    pub key: u32,
 }
+
+assert_struct_sizes!(Slice, size=16, align=16);
 
 impl Slice {
     const PLACEHOLDER: Self = unsafe { std::mem::zeroed() };
@@ -31,6 +35,7 @@ impl Slice {
             start_pos: Pos::from_cartesian(start_row, start_col),
             stones: ColorContainer::new(0, 0),
             pattern_bitmap: ColorContainer::new(0, 0),
+            key: u32::MAX << (2 * length),
         }
     }
 
@@ -49,11 +54,13 @@ impl Slice {
     #[inline(always)]
     pub fn set_mut(&mut self, color: Color, idx: u8) {
         self.stones[color] |= 0b1 << idx;
+        self.key |= (color as u32 + 1) << (2 * idx);
     }
 
     #[inline(always)]
     pub fn unset_mut(&mut self, color: Color, idx: u8) {
         self.stones[color] &= !(0b1 << idx);
+        self.key &= !(0b11 << (2 * idx));
     }
 
     #[inline(always)]

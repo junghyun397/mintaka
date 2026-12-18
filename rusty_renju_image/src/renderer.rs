@@ -376,8 +376,8 @@ fn draw_board(canvas: &mut Pixmap,
         }
     }
 
-    let player_color = dispatch_any_board!(board, board => board.player_color);
-    let offer = &res.lut.offer[player_color];
+    let player = dispatch_any_board!(board, board => board.player);
+    let offer = &res.lut.offer[player];
     draw_positions(canvas, res, offer, &opts.offers);
     draw_positions(canvas, res, &res.lut.blind, &opts.blinds);
 
@@ -417,7 +417,7 @@ fn draw_sequence(canvas: &mut Pixmap, history: &History, res: &Resources) {
     for (idx, entry) in history.iter().enumerate() {
         let Some(pos) = Option::<Pos>::from(*entry) else { continue };
         let seq = idx + 1;
-        let stone_color = Color::player_color_from_moves(idx);
+        let stone_color = Color::player_from_moves(idx);
         let lut = &res.lut.number[!stone_color];
         let text = lut.get(seq).unwrap_or_else(|| lut.last().unwrap());
         let Some(sprite) = text.pixmap.as_ref() else { continue };

@@ -128,7 +128,7 @@ impl From<Option<rusty_renju::board_utils::BoardWinner>> for BoardWinner {
 #[repr(C)]
 pub struct BoardDescribe {
     pub hash_key: u64,
-    pub player_color: u8,
+    pub player: u8,
     pub bitfield: [[u64; 4]; 2],
     pub five_pos: [[u8; 2]; 2],
     pub field: [BoardExportItem; rusty_renju::notation::pos::BOARD_SIZE],
@@ -141,7 +141,7 @@ impl From<rusty_renju::board_io::BoardDescribe> for BoardDescribe {
     fn from(value: rusty_renju::board_io::BoardDescribe) -> Self {
         Self {
             hash_key: u64::from(value.hash_key),
-            player_color: value.player_color as u8,
+            player: value.player as u8,
             bitfield: [
                 value.bitfield[rusty_renju::notation::color::Color::Black].0,
                 value.bitfield[rusty_renju::notation::color::Color::White].0,

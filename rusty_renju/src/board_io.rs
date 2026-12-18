@@ -18,6 +18,8 @@ use std::iter;
 use std::str::FromStr;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
+#[cfg(feature = "serde")]
+use serde_with::{Same, As};
 
 pub const SYMBOL_BLACK: char = 'X';
 pub const SYMBOL_WHITE: char = 'O';
@@ -35,16 +37,10 @@ enum BoardElement {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BoardDescribe {
     pub hash_key: HashKey,
-    pub player_color: Color,
+    pub player: Color,
     pub five_pos: ColorContainer<[MaybePos; 2]>,
     pub bitfield: ColorContainer<Bitfield>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            serialize_with = "crate::utils::serde::serialize_array",
-            deserialize_with = "crate::utils::serde::deserialize_array"
-        ),
-    )]
+    #[cfg_attr(feature = "serde", serde(with = "As::<[Same; pos::BOARD_SIZE]>"))]
     #[cfg_attr(feature = "typeshare", typeshare(serialized_as = "Vec<BoardExportItem>"))]
     pub field: [BoardExportItem; pos::BOARD_SIZE],
     pub winner: Option<BoardWinner>,
@@ -258,7 +254,7 @@ impl<const R: RuleKind> Board<R> {
 
         format!(
             "player={}\n{self}\nblack\n{}\nwhite\n{}",
-            self.player_color,
+            self.player,
             build_each_color_string::<R>(self, Color::Black),
             build_each_color_string::<R>(self, Color::White)
         )
@@ -267,7 +263,7 @@ impl<const R: RuleKind> Board<R> {
     pub fn describe(&self) -> BoardDescribe {
         BoardDescribe {
             hash_key: self.hash_key,
-            player_color: self.player_color,
+            player: self.player,
             bitfield: self.stone_fields,
             five_pos: self.patterns.five_pos,
             field: self.export_items(),
@@ -335,7 +331,7 @@ impl<const R: RuleKind> From<&History> for Board<R> {
     fn from(value: &History) -> Self {
         let mut board = Board::empty();
 
-        board.batch_set_mut(value.actions());
+        board.batch_set_mut(value);
 
         board
     }
@@ -362,9 +358,9 @@ impl<const R: RuleKind> FromStr for Board<R> {
         );
 
         let mut board = Board::empty();
-        let player_color = Color::player_color_from_each_moves(stones[Color::Black].count_hots(), stones[Color::White].count_hots());
+        let player = Color::player_from_each_moves(stones[Color::Black].count_hots(), stones[Color::White].count_hots());
 
-        board.batch_set_each_color_mut(stones, player_color);
+        board.batch_set_each_color_mut(stones, player);
 
         Ok(board)
     }
@@ -431,7 +427,7 @@ impl Display for Slice {
 pub struct BoardData {
     pub rule_kind: RuleKind,
     pub hash_key: HashKey,
-    pub player_color: Color,
+    pub player: Color,
     pub bitfield: ColorContainer<Bitfield>,
 }
 
@@ -440,7 +436,7 @@ impl<const R: RuleKind> From<&Board<R>> for BoardData {
         BoardData {
             rule_kind: R,
             hash_key: board.hash_key,
-            player_color: board.player_color,
+            player: board.player,
             bitfield: board.stone_fields
         }
     }
@@ -480,7 +476,7 @@ impl<const R: RuleKind> TryFrom<BoardData> for Board<R> {
 
         let mut board = Board::<R>::empty();
 
-        board.batch_set_each_color_mut(data.bitfield, data.player_color);
+        board.batch_set_each_color_mut(data.bitfield, data.player);
 
         if board.hash_key != data.hash_key {
             return Err(BoardDeserializeError::HashMismatch);

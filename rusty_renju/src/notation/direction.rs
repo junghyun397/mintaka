@@ -11,8 +11,22 @@ pub enum Direction {
     Descending = 3
 }
 
+#[derive(PartialEq, Eq, Copy, Clone, Debug)]
+#[repr(u8)]
+pub enum DirectionKind {
+    Straight = 0,
+    Diagonal = 1
+}
+
 impl Direction {
     pub const ALL: [Self; 4] = [Self::Horizontal, Self::Vertical, Self::Ascending, Self::Descending];
+
+    pub const fn kind(self) -> DirectionKind {
+        match self {
+            Self::Horizontal | Self::Vertical => DirectionKind::Straight,
+            Self::Ascending | Self::Descending => DirectionKind::Diagonal,
+        }
+    }
 }
 
 impl From<u8> for Direction {

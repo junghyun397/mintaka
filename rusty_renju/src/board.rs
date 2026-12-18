@@ -18,7 +18,7 @@ use typeshare::typeshare;
 #[cfg_attr(feature = "serde", serde(try_from = "crate::board_io::BoardData"))]
 #[derive(Debug, Copy, Clone)]
 pub struct Board<const R: RuleKind> {
-    pub player_color: Color,
+    pub player: Color,
     pub stones: u8,
     pub slices: Slices,
     pub patterns: Patterns<R>,
@@ -42,7 +42,7 @@ impl<const R: RuleKind> Hash for Board<R> {
 impl<const R: RuleKind> Empty for Board<R> {
     fn empty() -> Self {
         Self {
-            player_color: Color::Black,
+            player: Color::Black,
             stones: 0,
             slices: Slices::EMPTY,
             patterns: Patterns::empty(),
@@ -101,7 +101,7 @@ impl<const R: RuleKind> Board<R> {
     }
 
     pub fn is_legal_move(&self, pos: Pos) -> bool {
-        match (R, self.player_color) {
+        match (R, self.player) {
             (RuleKind::Renju, Color::Black) => self.is_pos_empty(pos) && !self.patterns.is_forbidden(pos),
             _ => self.is_pos_empty(pos)
         }
@@ -147,17 +147,17 @@ impl<const R: RuleKind> Board<R> {
     }
 
     fn undo_stone(&mut self, pos: Pos) {
-        self.player_color = !self.player_color;
+        self.player = !self.player;
         self.stones -= 1;
         self.hot_field.unset(pos);
-        self.stone_fields[self.player_color].unset(pos);
-        self.hash_key = self.hash_key.set(self.player_color, pos);
+        self.stone_fields[self.player].unset(pos);
+        self.hash_key = self.hash_key.set(self.player, pos);
     }
 
     pub fn set_mut<U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
-        self.add_stone(self.player_color, pos);
+        self.add_stone(self.player, pos);
         let result = self.incremental_update::<{ MoveType::Set }, U>(pos);
-        self.player_color = !self.player_color;
+        self.player = !self.player;
 
         result
     }
@@ -175,17 +175,17 @@ impl<const R: RuleKind> Board<R> {
     pub fn pass_mut(&mut self) {
         self.hash_key = self.hash_key.switch();
 
-        self.player_color = !self.player_color;
+        self.player = !self.player;
     }
 
     pub fn unpass_mut(&mut self) {
-        self.player_color = !self.player_color;
+        self.player = !self.player;
 
         self.hash_key = self.hash_key.switch();
     }
 
     pub fn batch_set_mut(&mut self, moves: &[MaybePos]) {
-        let mut player = self.player_color;
+        let mut player = self.player;
 
         for &pos in moves {
             if let Some(pos) = pos.ok() {
@@ -198,13 +198,13 @@ impl<const R: RuleKind> Board<R> {
             player = !player;
         }
 
-        self.player_color = player;
+        self.player = player;
 
         self.full_update();
     }
 
     pub fn batch_set_each_color_mut(&mut self, stones: ColorContainer<Bitfield>, player: Color) {
-        let mut hash_player = self.player_color;
+        let mut hash_player = self.player;
 
         for (color, bitfield) in stones.iter() {
             for pos in bitfield.iter_hot_pos() {
@@ -218,7 +218,7 @@ impl<const R: RuleKind> Board<R> {
             self.hash_key = self.hash_key.switch();
         }
 
-        self.player_color = player;
+        self.player = player;
 
         self.full_update();
     }
@@ -226,7 +226,7 @@ impl<const R: RuleKind> Board<R> {
     pub fn switch_player_mut(&mut self) {
         self.hash_key = self.hash_key.switch();
 
-        self.player_color = !self.player_color;
+        self.player = !self.player;
     }
 
     fn incremental_update<const M: MoveType, U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
@@ -262,8 +262,8 @@ impl<const R: RuleKind> Board<R> {
         macro_rules! mutate_slice {
             ($slice:expr,$slice_idx:expr) => {{
                 match M {
-                    MoveType::Set => $slice.set_mut(self.player_color, $slice_idx),
-                    MoveType::Unset => $slice.unset_mut(self.player_color, $slice_idx)
+                    MoveType::Set => $slice.set_mut(self.player, $slice_idx),
+                    MoveType::Unset => $slice.unset_mut(self.player, $slice_idx)
                 }
             }};
         }
@@ -318,7 +318,7 @@ impl<const R: RuleKind> Board<R> {
         macro_rules! restore_slice {
             ($slice:expr,$direction:expr,$slice_idx:expr) => {{
                 let slice = $slice;
-                slice.unset_mut(self.player_color, $slice_idx);
+                slice.unset_mut(self.player, $slice_idx);
                 self.patterns
                     .restore_pattern_with_slice::<{ Color::Black }, { $direction }>(slice, cache);
                 self.patterns
@@ -408,7 +408,7 @@ impl<const R: RuleKind> Board<R> {
 
     fn validate_overlines<const M: MoveType>(&mut self) {
         if M == MoveType::Unset
-            && self.player_color == Color::Black
+            && self.player == Color::Black
             && !self.patterns.candidate_overline_field.is_empty()
         {
             for overline_pos in self.patterns.candidate_overline_field.clone().iter_hot_pos() {

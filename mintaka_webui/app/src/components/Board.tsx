@@ -68,7 +68,7 @@ export function Board() {
                     "[&_button.stone.white_.glyph]:fill-black [&_button.winning]:stroke-green-500",
                     {
                         "[&_button]:cursor-not-allowed": gameSelectors.finished(),
-                        "[&_button.forbidden]:cursor-not-allowed": gameSelectors.boardDescribe.player_color === "Black",
+                        "[&_button.forbidden]:cursor-not-allowed": gameSelectors.boardDescribe.player === "Black",
                         "[&_button]:cursor-wait": runtimeSelectors.inComputing(),
                         "[&_button]:cursor-crosshair": !runtimeSelectors.inComputing(),
                     },

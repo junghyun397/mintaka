@@ -99,7 +99,7 @@ impl GameAgent {
 
     #[wasm_bindgen(js_name = "hashKey")]
     pub fn hash_key(&self) -> HashKey {
-        to_js_value(&self.inner.borrow().state.board.hash_key)
+        to_js_value(&self.inner.borrow().state().board.hash_key)
     }
 }
 

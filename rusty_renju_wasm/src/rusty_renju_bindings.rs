@@ -101,10 +101,10 @@ impl BoardWorker {
     }
 
     #[wasm_bindgen(js_name = playerColor)]
-    pub fn player_color(&self) -> Color {
-        let player_color = dispatch_any_board!(self.inner, board => board.player_color);
+    pub fn player(&self) -> Color {
+        let player = dispatch_any_board!(self.inner, board => board.player);
 
-        to_js_value(&player_color)
+        to_js_value(&player)
     }
 
     pub fn stones(&self) -> u8 {

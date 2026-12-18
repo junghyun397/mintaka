@@ -23,7 +23,7 @@ impl Color {
         }
     }
 
-    pub const fn player_color_from_moves(moves: usize) -> Self {
+    pub const fn player_from_moves(moves: usize) -> Self {
         if moves.is_multiple_of(2) {
             Color::Black
         } else {
@@ -31,7 +31,7 @@ impl Color {
         }
     }
 
-    pub fn player_color_from_each_moves<T: Ord>(black_moves: T, white_moves: T) -> Self {
+    pub fn player_from_each_moves<T: Ord>(black_moves: T, white_moves: T) -> Self {
         if black_moves > white_moves {
             Color::White
         } else {

@@ -4,7 +4,7 @@ use crate::notation::pos;
 use crate::notation::pos::{MaybePos, Pos};
 use crate::utils::empty::Empty;
 use std::fmt::{Debug, Display, Formatter};
-use std::ops::{Index, IndexMut};
+use std::ops::{Deref, DerefMut};
 use std::str::FromStr;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
@@ -35,17 +35,17 @@ impl From<&[MaybePos]> for History {
     }
 }
 
-impl Index<usize> for History {
-    type Output = MaybePos;
+impl Deref for History {
+    type Target = [MaybePos];
 
-    fn index(&self, index: usize) -> &Self::Output {
-        &self.entries[index]
+    fn deref(&self) -> &Self::Target {
+        &self.entries[..self.top]
     }
 }
 
-impl IndexMut<usize> for History {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.entries[index]
+impl DerefMut for History {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries[..self.top]
     }
 }
 
@@ -55,19 +55,7 @@ impl History {
         top: 0,
     };
 
-    pub fn len(&self) -> usize {
-        self.top
-    }
-
-    pub fn actions(&self) -> &[MaybePos] {
-        &self.entries[..self.top]
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.top == 0
-    }
-
-    pub fn player_color(&self) -> Color {
+    pub fn player(&self) -> Color {
         match self.top % 2 {
             0 => Color::Black,
             _ => Color::White,
@@ -116,10 +104,6 @@ impl History {
 
         self.top -= 1;
         Some(self.entries[self.top])
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &MaybePos> {
-        self.entries[..self.top].iter()
     }
 
     pub fn last_action_pair(&self) -> [MaybePos; 2] {
@@ -241,7 +225,7 @@ impl std::error::Error for HistoryError {}
 
 impl From<&History> for Vec<MaybePos> {
     fn from(value: &History) -> Self {
-        value.actions().to_vec()
+        value.to_vec()
     }
 }
 

@@ -224,7 +224,7 @@ struct BitfieldIterator {
 
 impl ExactSizeIterator for BitfieldIterator {
     fn len(&self) -> usize {
-        pos::BOARD_SIZE
+        pos::BOARD_SIZE - self.position
     }
 }
 

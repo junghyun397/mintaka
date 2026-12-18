@@ -28,7 +28,7 @@ pub fn new_agent(opening_kind: OpeningKind) -> OpeningStage {
     OpeningStage::Move(OpeningMove {
         moves: 0,
         opening_kind,
-        opener_color: Color::Black,
+        opener: Color::Black,
         move_window_half_width: 0,
     })
 }
@@ -38,14 +38,14 @@ pub trait OpeningAgent {
 
     fn opening_kind(&self) -> OpeningKind;
 
-    fn opener_color(&self) -> Color;
+    fn opener(&self) -> Color;
 
-    fn opponent_color(&self) -> Color {
-        !self.opener_color()
+    fn opponent(&self) -> Color {
+        !self.opener()
     }
 
     fn openers_turn(&self) -> bool {
-        self.opener_color() == Color::player_color_from_moves(self.moves())
+        self.opener() == Color::player_from_moves(self.moves())
     }
 }
 
@@ -65,8 +65,8 @@ macro_rules! impl_opening_agent {
                 self.opening_kind
             }
 
-            fn opener_color(&self) -> Color {
-                self.opener_color
+            fn opener(&self) -> Color {
+                self.opener
             }
 
         }
@@ -78,7 +78,7 @@ macro_rules! impl_opening_agent {
 pub struct OpeningMove {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
     move_window_half_width: u8
 }
 
@@ -101,14 +101,14 @@ impl OpeningMove {
                 OpeningKind::Soosyrv8 => match self.moves {
                     0 .. 3 => OpeningStage::Move(OpeningMove {
                         opening_kind: self.opening_kind,
-                        opener_color: if self.moves % 2 == 1 { Color::White } else { Color::Black },
+                        opener: if self.moves % 2 == 1 { Color::White } else { Color::Black },
                         moves: self.moves + 1,
                         move_window_half_width: self.moves as u8 + 1
                     }),
                     3 => OpeningStage::Swap(OpeningSwap {
                         moves: 4,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                         offer_count: None,
                         color: Color::Black,
                     }),
@@ -118,14 +118,14 @@ impl OpeningMove {
                     0 .. 3 => OpeningStage::Swap(OpeningSwap {
                         moves: self.moves,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                         offer_count: None,
                         color: Color::Black,
                     }),
                     3 => OpeningStage::Branch(OpeningBranch {
                         moves: 4,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                     }),
                     _ => OpeningStage::Finish
                 },
@@ -140,7 +140,7 @@ impl OpeningMove {
 pub struct OpeningSwap {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
     pub offer_count: Option<usize>,
     pub color: Color,
 }
@@ -149,10 +149,10 @@ impl_opening_agent!(OpeningSwap);
 
 impl OpeningSwap {
     pub fn swap(&self, do_swap: bool) -> OpeningStage {
-        let opener_color = if do_swap {
-            !self.opener_color
+        let opener = if do_swap {
+            !self.opener
         } else {
-            self.opener_color
+            self.opener
         };
 
         match self.opening_kind {
@@ -160,13 +160,13 @@ impl OpeningSwap {
                 None => OpeningStage::Move(OpeningMove {
                     moves: self.moves,
                     opening_kind: self.opening_kind,
-                    opener_color,
+                    opener,
                     move_window_half_width: pos::BOARD_WIDTH,
                 }),
                 Some(offer_count) => OpeningStage::Offer(OpeningOffer {
                     moves: self.moves,
                     opening_kind: self.opening_kind,
-                    opener_color,
+                    opener,
                     total_moves: offer_count,
                     remaining_moves: offer_count,
                     symmetry_moves: HashSet::new(),
@@ -177,7 +177,7 @@ impl OpeningSwap {
                 0 ..= 4 => OpeningStage::Move(OpeningMove {
                     moves: self.moves,
                     opening_kind: self.opening_kind,
-                    opener_color,
+                    opener,
                     move_window_half_width: 0,
                 }),
                 _ => OpeningStage::Finish
@@ -192,7 +192,7 @@ impl OpeningSwap {
 pub struct OpeningDeclare {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
     pub min_candidates: usize,
     pub max_candidates: usize,
 }
@@ -207,7 +207,7 @@ impl OpeningDeclare {
                     OpeningStage::Swap(OpeningSwap {
                         moves: self.moves,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                         offer_count: Some(count),
                         color: Color::Black,
                     }),
@@ -224,7 +224,7 @@ impl OpeningDeclare {
 pub struct OpeningOffer {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
     pub total_moves: usize,
     pub remaining_moves: usize,
     pub symmetry_moves: HashSet<Pos>,
@@ -249,7 +249,7 @@ impl OpeningOffer {
                 OpeningStage::Select(OpeningSelect {
                     moves: self.moves,
                     opening_kind: self.opening_kind,
-                    opener_color: self.opener_color,
+                    opener: self.opener,
                     offered_moves: offers.into(),
                 })
             } else {
@@ -259,7 +259,7 @@ impl OpeningOffer {
                 OpeningStage::Offer(OpeningOffer {
                     moves: self.moves,
                     opening_kind: self.opening_kind,
-                    opener_color: self.opener_color,
+                    opener: self.opener,
                     total_moves: self.total_moves,
                     remaining_moves: self.remaining_moves - 1,
                     symmetry_moves,
@@ -275,7 +275,7 @@ impl OpeningOffer {
 pub struct OpeningSelect {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
     pub offered_moves: Box<[Pos]>,
 }
 
@@ -304,7 +304,7 @@ impl OpeningSelect {
 pub struct OpeningBranch {
     moves: usize,
     opening_kind: OpeningKind,
-    opener_color: Color,
+    opener: Color,
 }
 
 impl_opening_agent!(OpeningBranch);
@@ -317,7 +317,7 @@ impl OpeningBranch {
                     OpeningStage::Swap(OpeningSwap {
                         moves: 4,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                         offer_count: None,
                         color: Color::Black,
                     })
@@ -325,7 +325,7 @@ impl OpeningBranch {
                     OpeningStage::Offer(OpeningOffer {
                         moves: 4,
                         opening_kind: self.opening_kind,
-                        opener_color: self.opener_color,
+                        opener: self.opener,
                         total_moves: 10,
                         remaining_moves: 10,
                         symmetry_moves: HashSet::new(),

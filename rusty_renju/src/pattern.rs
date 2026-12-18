@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use crate::bitfield::Bitfield;
 use crate::board::UndoCache;
 use crate::notation::color::{AlignedColorContainer, Color, ColorContainer};
@@ -14,9 +15,9 @@ pub const NONE: u8                      = 0b0000_0000;
 
 pub const CLOSED_FOURS: u8              = 0b1100_0000;
 pub const CLOSED_FOUR_SINGLE: u8        = 0b1000_0000;
-
 pub const OPEN_FOUR: u8                 = 0b0010_0000;
 pub const ANY_FOUR: u8                  = 0b1110_0000;
+
 pub const OPEN_THREE: u8                = 0b0001_0000;
 
 pub const CLOSE_THREE: u8               = 0b0000_1000;
@@ -24,6 +25,8 @@ pub const POTENTIAL_THREE :u8           = 0b0000_0100;
 pub const POTENTIAL_FOUR :u8            = 0b0000_0010;
 
 pub const FIVE: u8                      = 0b0000_0001;
+
+pub const LOWER_THREAT: u8              = 0b1111_0000;
 
 pub const PATTERN_SIZE: usize = 256;
 
@@ -42,6 +45,14 @@ impl From<Pattern> for u32 {
 impl From<u32> for Pattern {
     fn from(value: u32) -> Self {
         Self(value.to_ne_bytes().into())
+    }
+}
+
+impl Deref for Pattern {
+    type Target = DirectionContainer<u8>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
