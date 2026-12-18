@@ -5,7 +5,7 @@ extern crate test;
 mod bench_endgame {
     use indoc::indoc;
     use mintaka::config::{Config, SearchObjective};
-    use mintaka::eval::evaluator::ActiveEvaluator;
+    use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
     use mintaka::memo::transposition_table::TranspositionTable;
     use mintaka::search_endgame::{ThreatSearchKind, endgame_proof};
@@ -21,15 +21,14 @@ mod bench_endgame {
     use test::Bencher;
 
     fn bench_vcf(b: &mut Bencher, board: Board<{ RuleKind::Renju }>, expect_vcf: bool) {
-        let mut state = board.into();
-        let evaluator = ActiveEvaluator::from_state(&state);
+        let mut state = GameState::from(board);
         let tt = TranspositionTable::new_with_size(ByteSize::from_kib(8));
         let global_counter_in_1k = AtomicU32::new(0);
         let aborted = AtomicBool::new(false);
 
         let mut td = ThreadData::new(
             WorkerThread::<Instant>::default(), 0, SearchObjective::Best, Config::default(),
-            evaluator, tt.view(), HistoryTable::empty(), &aborted, &global_counter_in_1k,
+            &state.board, tt.view(), HistoryTable::empty(), &aborted, &global_counter_in_1k,
         );
 
         b.iter(|| {

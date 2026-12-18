@@ -32,13 +32,13 @@ impl<const R: RuleKind> Empty for GameState<R> {
 #[derive(Debug, Copy, Clone)]
 pub struct RecoveryState {
     pub movegen_field: Bitfield,
-    pub unset_cache: UndoCache,
+    pub undo_cache: UndoCache,
 }
 
 impl RecoveryState {
     pub const EMPTY: Self = Self {
         movegen_field: Bitfield::ZERO_FILLED,
-        unset_cache: UndoCache::EMPTY,
+        undo_cache: UndoCache::EMPTY,
     };
 }
 
@@ -69,7 +69,7 @@ impl<const R: RuleKind> GameState<R> {
         self.movegen_window.imprint_window(0, pos);
 
         let (artifact, unset_cache) = self.board.set_mut(pos);
-        (artifact, RecoveryState { movegen_field, unset_cache })
+        (artifact, RecoveryState { movegen_field, undo_cache: unset_cache })
     }
 
     pub fn pass_mut(&mut self) {
@@ -82,7 +82,7 @@ impl<const R: RuleKind> GameState<R> {
 
         if let Some(action) = self.history.pop_mut() {
             if let Some(pos) = action.ok() {
-                return self.board.restore_mut(pos, &recovery_state.unset_cache);
+                return self.board.restore_mut(pos, &recovery_state.undo_cache);
             }
 
             self.board.unpass_mut();

@@ -1,16 +1,12 @@
 use crate::eval::pattern_encode;
-use crate::game_state::GameState;
 use rusty_renju::board::{Board, MoveArtifact};
-use rusty_renju::hash_key::HashKey;
 use rusty_renju::notation::color::{Color, ColorContainer};
 use rusty_renju::notation::direction::Direction;
-use rusty_renju::notation::pos;
-use rusty_renju::notation::pos::{MaybePos, Pos};
+use rusty_renju::notation::pos::{self, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::Score;
 use rusty_renju::pattern::{Pattern, ThreatKind};
 use rusty_renju::slice::{self, Slice, Slices};
-use rusty_renju::utils::empty::Empty;
 use rusty_renju::{const_for, pattern};
 
 const PATTERN_SCORE_DIVISOR: i32 = 4;
@@ -21,73 +17,56 @@ const COUNTER_ATTACK_BONUS: i32 = 33;
 pub struct HeuristicEvaluator<const R: RuleKind> {
     pattern_scores: [ColorContainer<i16>; pattern::PATTERN_SIZE],
     pattern_score_black: i32,
-    line_scores: LineScores,
-    hash_key: HashKey,
+    slice_scores: SliceScores,
 }
 
 impl<const R: RuleKind> HeuristicEvaluator<R> {
     const SCORE_LUT: [[i16; pattern_encode::SCORE_LUT_SIZE]; 2] = build_score_lut::<R>();
 
-    pub fn from_state(state: &GameState<R>) -> Self {
+    pub fn new(board: &Board<R>) -> Self {
         let mut evaluator = Self {
             pattern_scores: [ColorContainer::splat(0); pattern::PATTERN_SIZE],
             pattern_score_black: 0,
-            line_scores: LineScores::EMPTY,
-            hash_key: HashKey::empty(),
+            slice_scores: SliceScores::EMPTY,
         };
 
-        evaluator.init(&state.board);
-
-        evaluator
-    }
-
-    pub fn init(&mut self, board: &Board<R>) {
-        self.hash_key = board.hash_key;
-        self.pattern_score_black = 0;
-        self.line_scores.init::<R>(&board.slices);
+        evaluator.slice_scores.init::<R>(&board.slices);
 
         for idx in 0 .. pos::BOARD_SIZE {
             for color in Color::ALL {
-                self.pattern_scores[idx][color] = Self::pattern_score(
+                evaluator.pattern_scores[idx][color] = Self::pattern_score(
                     board.patterns.field[color][idx], color,
                 );
             }
 
-            self.pattern_score_black += self.pattern_scores[idx][Color::Black] as i32
-                - self.pattern_scores[idx][Color::White] as i32;
+            evaluator.pattern_score_black += evaluator.pattern_scores[idx][Color::Black] as i32
+                - evaluator.pattern_scores[idx][Color::White] as i32;
         }
+
+        evaluator
     }
 
-    pub fn play(&mut self, board: &Board<R>, artifact: MoveArtifact, plied: MaybePos) {
-        self.update(board, artifact, plied);
+    pub fn update(&mut self, board: &Board<R>, artifact: MoveArtifact, pos: Pos) {
+        self.pattern_score_black += self.update_color::<{ Color::Black }>(board, &artifact, pos)
+            - self.update_color::<{ Color::White }>(board, &artifact, pos);
+
+        self.slice_scores.update::<R>(&board.slices, pos);
     }
 
-    pub fn undo(&mut self, board: &Board<R>, artifact: MoveArtifact, removed: MaybePos) {
-        self.update(board, artifact, removed);
-    }
+    pub fn evaluate(&self, board: &Board<R>) -> Score {
+        let sign = if board.player == Color::Black { 1 } else { -1 };
 
-    pub fn require_stabilize(&self) -> bool {
-        false
-    }
-
-    pub fn eval_value(&mut self, state: &GameState<R>) -> Score {
-        let sign = if state.board.player_color == Color::Black { 1 } else { -1 };
-
-        let pattern_score = sign * self.legal_pattern_score_black(&state.board) / PATTERN_SCORE_DIVISOR;
-        let line_score = sign * self.line_scores.score_black();
-        let own_pressure = threat_pressure(&state.board, state.board.player_color);
-        let opponent_pressure = threat_pressure(&state.board, !state.board.player_color);
+        let pattern_score = sign * self.legal_pattern_score_black(board) / PATTERN_SCORE_DIVISOR;
+        let slice_score = sign * self.slice_scores.score_black();
+        let own_pressure = threat_pressure(board, board.player);
+        let opponent_pressure = threat_pressure(board, !board.player);
         let pressure_score = (own_pressure * 2 - opponent_pressure) / 2;
-        let counter_attack_bonus = if can_counter_attack(&state.board) { COUNTER_ATTACK_BONUS } else { 0 };
+        let counter_attack_bonus = if can_counter_attack(board) { COUNTER_ATTACK_BONUS } else { 0 };
 
-        let score = pattern_score + line_score + pressure_score + TEMPO_BONUS + counter_attack_bonus;
+        let score = pattern_score + slice_score + pressure_score + TEMPO_BONUS + counter_attack_bonus;
         let max_score = Score::MATE_MIN.value_i32() - 1;
 
         Score::from_i32(score.clamp(-max_score, max_score))
-    }
-
-    pub fn hash_key(&self) -> HashKey {
-        self.hash_key
     }
 
     fn legal_pattern_score_black(&self, board: &Board<R>) -> i32 {
@@ -108,34 +87,19 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
         Self::SCORE_LUT[color as usize][pattern_encode::pattern_key(pattern)]
     }
 
-    fn update(&mut self, board: &Board<R>, artifact: MoveArtifact, changed: MaybePos) {
-        if let Some(pos) = changed.ok() {
-            self.pattern_score_black += self.update_color::<{ Color::Black }>(board, &artifact, pos)
-                - self.update_color::<{ Color::White }>(board, &artifact, pos);
-
-            self.line_scores.update::<R>(&board.slices, pos);
-        }
-
-        self.hash_key = board.hash_key;
-    }
-
     #[inline(always)]
     fn update_color<const C: Color>(&mut self, board: &Board<R>, artifact: &MoveArtifact, plied: Pos) -> i32 {
-        self.update_direction::<C, { Direction::Horizontal }>(
-            board, artifact.directions[C][Direction::Horizontal], plied,
-        ) + self.update_direction::<C, { Direction::Vertical }>(
-            board, artifact.directions[C][Direction::Vertical], plied,
-        ) + self.update_direction::<C, { Direction::Ascending }>(
-            board, artifact.directions[C][Direction::Ascending], plied,
-        ) + self.update_direction::<C, { Direction::Descending }>(
-            board, artifact.directions[C][Direction::Descending], plied,
-        )
+        self.update_direction::<C, { Direction::Horizontal }>(board, artifact, plied)
+            + self.update_direction::<C, { Direction::Vertical }>(board, artifact, plied)
+            + self.update_direction::<C, { Direction::Ascending }>(board, artifact, plied)
+            + self.update_direction::<C, { Direction::Descending }>(board, artifact, plied)
     }
 
     #[inline(always)]
     fn update_direction<const C: Color, const D: Direction>(
-        &mut self, board: &Board<R>, mut changed_bitmap: u16, plied: Pos,
+        &mut self, board: &Board<R>, artifact: &MoveArtifact, plied: Pos,
     ) -> i32 {
+        let mut changed_bitmap = artifact.directions[C][D];
         let start_pos = Slices::slice_start_pos(D, plied);
         let mut score_delta = 0;
 
@@ -181,7 +145,7 @@ fn threat_pressure<const R: RuleKind>(board: &Board<R>, color: Color) -> i32 {
     let open_threes = (indexes.open_threes & legal).count_hots().min(4) as usize;
     let closed_fours = (indexes.closed_fours & legal).count_hots().min(4) as usize;
     let close_threes = (indexes.close_threes & legal).count_hots().min(4) as usize;
-    let weights = if color == board.player_color { ATTACK } else { DEFENSE };
+    let weights = if color == board.player { ATTACK } else { DEFENSE };
 
     (weights.open_three * COUNT_WEIGHT[open_threes]
         + weights.closed_four * COUNT_WEIGHT[closed_fours]
@@ -189,8 +153,8 @@ fn threat_pressure<const R: RuleKind>(board: &Board<R>, color: Color) -> i32 {
 }
 
 fn can_counter_attack<const R: RuleKind>(board: &Board<R>) -> bool {
-    !board.patterns.effective_fork_four_field(!board.player_color).is_empty()
-        && !(board.patterns.indexes[board.player_color].closed_fours & board.legal_field(board.player_color)).is_empty()
+    !board.patterns.effective_fork_four_field(!board.player).is_empty()
+        && !(board.patterns.indexes[board.player].closed_fours & board.legal_field(board.player)).is_empty()
 }
 
 const WINDOW_LENGTH: u8 = 5;
@@ -199,50 +163,45 @@ const WINDOW_LUT_SIZE: usize = 1 << (WINDOW_LENGTH * 2);
 const RENJU_BLACK_WINDOW_LENGTH: u8 = WINDOW_LENGTH + 2;
 const RENJU_BLACK_WINDOW_MASK: u32 = (1 << RENJU_BLACK_WINDOW_LENGTH) - 1;
 const RENJU_WINDOW_LUT_SIZE: usize = 1 << (RENJU_BLACK_WINDOW_LENGTH + WINDOW_LENGTH);
-const MAX_LINE_WINDOWS: usize = pos::U_BOARD_WIDTH - WINDOW_LENGTH as usize + 1;
+const MAX_SLICE_WINDOWS: usize = pos::U_BOARD_WIDTH - WINDOW_LENGTH as usize + 1;
 
 #[derive(Clone)]
-struct LineScores {
-    window_scores: [[i16; MAX_LINE_WINDOWS]; slice::TOTAL_SLICE_AMOUNT],
+struct SliceScores {
+    window_scores: [[i16; MAX_SLICE_WINDOWS]; slice::TOTAL_SLICE_AMOUNT],
     score_black: i32,
 }
 
-impl LineScores {
+impl SliceScores {
     const EMPTY: Self = Self {
-        window_scores: [[0; MAX_LINE_WINDOWS]; slice::TOTAL_SLICE_AMOUNT],
+        window_scores: [[0; MAX_SLICE_WINDOWS]; slice::TOTAL_SLICE_AMOUNT],
         score_black: 0,
     };
 
     fn init<const R: RuleKind>(&mut self, slices: &Slices) {
-        self.window_scores.fill([0; MAX_LINE_WINDOWS]);
+        self.window_scores.fill([0; MAX_SLICE_WINDOWS]);
         self.score_black = 0;
 
-        for line in &slices.horizontal_slices {
-            self.update_windows::<R>(line, Direction::Horizontal, 0, line.length - WINDOW_LENGTH);
-        }
+        self.init_direction::<R, { Direction::Horizontal }>(&slices.horizontal_slices);
+        self.init_direction::<R, { Direction::Vertical }>(&slices.vertical_slices);
+        self.init_direction::<R, { Direction::Ascending }>(&slices.ascending_slices);
+        self.init_direction::<R, { Direction::Descending }>(&slices.descending_slices);
+    }
 
-        for line in &slices.vertical_slices {
-            self.update_windows::<R>(line, Direction::Vertical, 0, line.length - WINDOW_LENGTH);
-        }
-
-        for line in &slices.ascending_slices {
-            self.update_windows::<R>(line, Direction::Ascending, 0, line.length - WINDOW_LENGTH);
-        }
-
-        for line in &slices.descending_slices {
-            self.update_windows::<R>(line, Direction::Descending, 0, line.length - WINDOW_LENGTH);
+    fn init_direction<const R: RuleKind, const D: Direction>(&mut self, slices: &[Slice]) {
+        for slice in slices {
+            self.update_windows::<R, D>(slice, 0, slice.length - WINDOW_LENGTH);
         }
     }
 
     fn update<const R: RuleKind>(&mut self, slices: &Slices, pos: Pos) {
-        self.update_line_at::<R>(&slices.horizontal_slices[pos.row_usize()], Direction::Horizontal, pos.col());
-        self.update_line_at::<R>(&slices.vertical_slices[pos.col_usize()], Direction::Vertical, pos.row());
+        self.update_slice_at::<R, { Direction::Horizontal }>(&slices.horizontal_slices[pos.row_usize()], pos);
+        self.update_slice_at::<R, { Direction::Vertical }>(&slices.vertical_slices[pos.col_usize()], pos);
 
-        if let Some(line) = slices.ascending_slice(pos) {
-            self.update_line_at::<R>(line, Direction::Ascending, pos.col() - line.start_col);
+        if let Some(slice) = slices.ascending_slice(pos) {
+            self.update_slice_at::<R, { Direction::Ascending }>(slice, pos);
         }
-        if let Some(line) = slices.descending_slice(pos) {
-            self.update_line_at::<R>(line, Direction::Descending, pos.col() - line.start_col);
+        if let Some(slice) = slices.descending_slice(pos) {
+            self.update_slice_at::<R, { Direction::Descending }>(slice, pos);
         }
     }
 
@@ -250,28 +209,28 @@ impl LineScores {
         self.score_black
     }
 
-    fn update_line_at<const R: RuleKind>(&mut self, line: &Slice, direction: Direction, index: u8) {
-        // overline
+    fn update_slice_at<const R: RuleKind, const D: Direction>(&mut self, slice: &Slice, pos: Pos) {
+        let index = slice.calculate_slice_idx(D, pos) as u8;
         let first = index.saturating_sub(WINDOW_LENGTH);
-        let last = (index + 1).min(line.length - WINDOW_LENGTH);
+        let last = (index + 1).min(slice.length - WINDOW_LENGTH);
 
-        self.update_windows::<R>(line, direction, first, last);
+        self.update_windows::<R, D>(slice, first, last);
     }
 
-    fn update_windows<const R: RuleKind>(&mut self, line: &Slice, direction: Direction, first: u8, last: u8) {
-        let line_idx = direction_offset(direction) + line.idx as usize;
+    fn update_windows<const R: RuleKind, const D: Direction>(&mut self, slice: &Slice, first: u8, last: u8) {
+        let slice_idx = direction_offset::<D>() + slice.idx as usize;
 
         for start in first ..= last {
-            let score = window_value::<R>(line, start);
-            let old_score = std::mem::replace(&mut self.window_scores[line_idx][start as usize], score);
+            let score = window_value::<R>(slice, start);
+            let old_score = std::mem::replace(&mut self.window_scores[slice_idx][start as usize], score);
 
             self.score_black += score as i32 - old_score as i32;
         }
     }
 }
 
-fn direction_offset(direction: Direction) -> usize {
-    match direction {
+const fn direction_offset<const D: Direction>() -> usize {
+    match D {
         Direction::Horizontal => 0,
         Direction::Vertical => pos::U_BOARD_WIDTH,
         Direction::Ascending => pos::U_BOARD_WIDTH * 2,

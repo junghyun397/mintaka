@@ -561,7 +561,7 @@ impl AppState {
                 return Err(SessionInComputing)
             }
 
-            if position_hash != session.game_agent()?.state.board.hash_key {
+            if position_hash != session.game_agent()?.state().board.hash_key {
                 return Err(AppError::GameError(GameError::HashMismatch))
             }
 
@@ -578,7 +578,7 @@ impl AppState {
                 return Err(SessionInComputing)
             }
 
-            if position_hash != session.game_agent()?.state.board.hash_key {
+            if position_hash != session.game_agent()?.state().board.hash_key {
                 return Err(AppError::GameError(GameError::HashMismatch))
             }
 

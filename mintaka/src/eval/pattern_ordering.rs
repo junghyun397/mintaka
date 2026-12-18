@@ -16,14 +16,14 @@ pub fn score<const R: RuleKind>(board: &Board<R>, pos: Pos) -> i16 {
     );
 
     if board.patterns.is_forbidden(pos) {
-        if board.player_color == Color::Black {
+        if board.player == Color::Black {
             return FORBIDDEN_ORDERING_SCORE;
         }
 
         keys[Color::Black] = 0;
     }
 
-    (ATTACK_LUT[keys[board.player_color]] as i32 + DEFENSE_LUT[keys[!board.player_color]] as i32)
+    (ATTACK_LUT[keys[board.player]] as i32 + DEFENSE_LUT[keys[!board.player]] as i32)
         .min(MAX_ORDERING_SCORE) as i16
 }
 

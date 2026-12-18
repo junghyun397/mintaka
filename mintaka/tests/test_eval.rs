@@ -1,27 +1,26 @@
 #[cfg(test)]
 mod test_eval {
     use indoc::indoc;
-    use mintaka::eval::evaluator::ActiveEvaluator;
+    use mintaka::eval::Evaluator;
     use mintaka::eval::pattern_ordering;
     use mintaka::game_state::GameState;
     use rusty_renju::board;
     use rusty_renju::notation::pos;
     use rusty_renju::notation::rule::RuleKind;
 
-    macro_rules! eval {
-        ($board:expr) => {{
-            let state: GameState<{ RuleKind::Renju }> = $board.into();
+    fn new_evaluator(_board: &board::Board<{ RuleKind::Renju }>) -> Evaluator<{ RuleKind::Renju }> {
+        #[cfg(feature = "neural-eval")]
+        let evaluator = Evaluator::new();
+        #[cfg(not(feature = "neural-eval"))]
+        let evaluator = Evaluator::new(_board);
 
-            let mut evaluator = ActiveEvaluator::from_state(&state);
-
-            evaluator.eval_value(&state)
-        }};
+        evaluator
     }
 
     fn eval_distribution(state: &GameState<{ RuleKind::Renju }>) -> ([f32; pos::BOARD_SIZE], [f32; pos::BOARD_SIZE]) {
-        let evaluator = ActiveEvaluator::from_state(state);
+        let evaluator = new_evaluator(&state.board);
 
-        let movegen_field = state.movegen_window.movegen_field & state.board.legal_field(state.board.player_color);
+        let movegen_field = state.movegen_window.movegen_field & state.board.legal_field(state.board.player);
 
         let mut scores = [f32::NAN; pos::BOARD_SIZE];
         let mut ordering_scores = [f32::NAN; pos::BOARD_SIZE];
@@ -32,9 +31,12 @@ mod test_eval {
             let mut evaluator = evaluator.clone();
 
             let (artifact, _) = state.play_mut(pos);
-            evaluator.play(&state.board, artifact, pos.into());
+            #[cfg(feature = "neural-eval")]
+            evaluator.play(pos, artifact);
+            #[cfg(not(feature = "neural-eval"))]
+            evaluator.update(&state.board, artifact, pos);
 
-            let score = -evaluator.eval_value(&state);
+            let score = -evaluator.evaluate(&state.board);
 
             scores[pos.idx_usize()] = score.value_i32() as f32;
         }
@@ -92,8 +94,8 @@ mod test_eval {
          1 . . . . . . . . . . . . . . . 1
            A B C D E F G H I J K L M N O"});
 
-        println!("{}", board.player_color);
-        println!("{:?}", eval!(board));
+        println!("{}", board.player);
+        println!("{:?}", new_evaluator(&board).evaluate(&board));
     }
 
 }

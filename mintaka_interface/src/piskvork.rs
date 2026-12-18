@@ -123,7 +123,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
     for MessagePacket { message, ack } in message_receiver {
         match message {
             Message::Command(command) => {
-                let command = command.into_command(&config, game_agent.state.board.hash_key);
+                let command = command.into_command(&config, game_agent.state().board.hash_key);
 
                 let result = game_agent.command(command);
 
@@ -144,7 +144,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
 
                 if apply {
                     let result = game_agent.command(Command::Play {
-                        hash: game_agent.state.board.hash_key,
+                        hash: game_agent.state().board.hash_key,
                         pos: best_move.best_move,
                         draw_condition: config.draw_condition,
                     });
@@ -161,7 +161,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
                 }
 
                 let best_move = best_move.best_move.ok()
-                    .or_else(|| alternative_forbidden_move(&game_agent.state.board))
+                    .or_else(|| alternative_forbidden_move(&game_agent.state().board))
                     .unwrap_or_else(|| pos::CENTER);
 
                 stdio_out(Ok(PiskvorkResponse::Pos(best_move)));
@@ -217,8 +217,8 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
             Message::Status(status_command) => {
                 match status_command {
                     StatusCommand::Forbid => {
-                        let positions = (game_agent.state.board.player_color == Color::Black).then(||
-                            game_agent.state.board.patterns.forbidden_field.iter_hot_pos().collect()
+                        let positions = (game_agent.state().board.player == Color::Black).then(||
+                            game_agent.state().board.patterns.forbidden_field.iter_hot_pos().collect()
                         );
 
                         stdio_out(Ok(PiskvorkResponse::Forbid(positions)));
@@ -389,7 +389,7 @@ fn match_command<const R: RuleKind>(
             let mut game_state = GameState::<R>::empty();
 
             for (pos, own) in sequence {
-                if own != (game_state.board.player_color == own_color) {
+                if own != (game_state.board.player == own_color) {
                     game_state.pass_mut();
                 }
 
@@ -503,7 +503,7 @@ fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
 }
 
 fn alternative_forbidden_move<const R: RuleKind>(board: &Board<R>) -> Option<Pos> {
-    if R != RuleKind::Renju || board.player_color != Color::Black {
+    if R != RuleKind::Renju || board.player != Color::Black {
         return None;
     }
 

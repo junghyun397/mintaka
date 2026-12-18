@@ -1,5 +1,4 @@
 use crate::config::{Config, SearchObjective};
-use crate::eval::evaluator::ActiveEvaluator;
 use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
 use crate::memo::transposition_table::TranspositionTable;
@@ -46,10 +45,8 @@ pub fn solve_endgame<const R: RuleKind>(
     };
     
     let tt = TranspositionTable::new_with_size(config.tt_size);
-    let ht = HistoryTable::empty();
+    let ht = Box::new(HistoryTable::empty());
 
-    let evaluator = ActiveEvaluator::from_state(&state);
-    
     let start_time = Instant::now();
 
     let mut td = ThreadData::new(
@@ -58,7 +55,7 @@ pub fn solve_endgame<const R: RuleKind>(
             TimeManager::init(config.initial_timer, start_time)
         ), 0,
         SearchObjective::Best, config,
-        evaluator,
+        &state.board,
         tt.view(),
         ht,
         &aborted,

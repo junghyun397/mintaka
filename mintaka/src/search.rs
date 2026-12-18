@@ -245,7 +245,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     }
 
     if td.ply >= depth::MAX_PLY {
-        return td.evaluator.eval_value(state);
+        return td.evaluator.evaluate(&state.board);
     }
 
     td.batch_counter.increment();
@@ -285,21 +285,10 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 td.singular_root = true;
             }
 
-            let parent_eval = if td.ply > 0 {
-                -td.ss[td.ply - 1].static_eval
-            } else {
-                Score::DRAW
-            };
-
-            td.ss[td.ply].static_eval = parent_eval;
-            td.ss[td.ply].evaluator_eval = MaybeScore::NONE;
+            td.ss[td.ply].static_eval = MaybeScore::NONE;
             td.ss[td.ply].on_pv = NT::IS_PV;
 
-            {
-                let (artifact, recovery_state) = state.play_mut(pos);
-                td.push_ply(pos, recovery_state);
-                td.evaluator.play(&state.board, artifact, pos.into());
-            }
+            td.play(state, pos);
 
             let nodes_before = td.batch_counter.count_local_exact();
 
@@ -308,11 +297,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 td, &mut child_pv, state, depth_left, -beta, -alpha, !NT::IS_PV && !cut_node,
             );
 
-            {
-                let recovery_state = td.pop_ply();
-                let artifact = state.undo_mut(recovery_state);
-                td.evaluator.undo(&state.board, artifact, pos.into());
-            }
+            td.undo(state, pos);
 
             if NT::IS_ROOT {
                 td.root_moves[0].nodes += td.batch_counter.count_local_exact() - nodes_before;
@@ -342,7 +327,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 td, pv, depth_left.min(Depth::ZERO), state, alpha, beta, NT::IS_PV,
             )
         } else {
-            td.evaluator.eval_value(state)
+            td.evaluator.evaluate(&state.board)
         }
     }
 
@@ -354,33 +339,20 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         }
     }
 
-    let threat_kind = 'threat_kind: {
-        let fork_four_field = state.board.patterns.effective_fork_four_field(!state.board.player_color);
+    let patterns = &state.board.patterns;
+    let fork_fours = patterns.effective_fork_four_field(!state.board.player);
+    let three_fours = patterns.effective_fork_three_four_field(!state.board.player);
 
-        if !fork_four_field.is_empty() {
-            break 'threat_kind Some(ThreatComplexKind::ForkFour(
-                fork_four_field | state.board.patterns.indexes[!state.board.player_color].closed_fours
-            ));
-        }
-
-        let fork_three_four_field = state.board.patterns.effective_fork_three_four_field(!state.board.player_color);
-
-        if !fork_three_four_field.is_empty() {
-            let responses = if R == RuleKind::Renju {
-                move_generator::three_four_responses(&state.board, fork_three_four_field)
-            } else {
-                Some(fork_three_four_field
-                    | state.board.patterns.indexes[!state.board.player_color].open_threes
-                    | state.board.patterns.indexes[!state.board.player_color].closed_fours)
-            };
-
-            break 'threat_kind responses.map(ThreatComplexKind::ForkThreeFour);
-        }
-
+    let threat_kind = if !fork_fours.is_empty() {
+        Some(ThreatComplexKind::ForkFour(fork_fours | patterns.indexes[!state.board.player].fours()))
+    } else if !three_fours.is_empty() {
+        move_generator::three_four_responses(&state.board, three_fours)
+            .map(ThreatComplexKind::ForkThreeFour)
+    } else {
         None
     };
 
-    let evaluator_eval: MaybeScore;
+    let mut static_eval: MaybeScore;
     let tt_move: MaybePos;
     let tt_pv: bool;
 
@@ -388,7 +360,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     if let Some(TTEntryBucketProbe { entry, .. }) = tt_entry {
         let entry_tt_score = MaybeScore::from_i32(entry.score as i32);
-        evaluator_eval = MaybeScore::from_i32(entry.eval as i32);
+        static_eval = MaybeScore::from_i32(entry.eval as i32);
         tt_move = entry.best_move;
         tt_pv = entry.tt_flag.is_pv();
 
@@ -411,18 +383,16 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 && let Some(pos) = tt_move.ok()
                 && threat_kind.is_none()
                 && state.board.is_legal_move(pos)
-                && !state.board.patterns.field[state.board.player_color][pos.idx_usize()].is_tactical()
+                && !state.board.patterns.field[state.board.player][pos.idx_usize()].is_tactical()
             {
                 td.push_killer(pos);
-
-                let quiet_plied = Bitfield::unit(pos);
-                td.ht.update_quiet(&state.history, quiet_plied, state.board.player_color, pos, depth_left);
+                td.ht.reward(state, pos, depth_left);
             }
 
             return entry_tt_score;
         }
     } else {
-        evaluator_eval = MaybeScore::NONE;
+        static_eval = MaybeScore::NONE;
         tt_move = MaybePos::NONE;
         tt_pv = NT::IS_PV;
     }
@@ -435,58 +405,52 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         depth_left -= Depth::from_i32(1);
     }
 
-    let evaluator_eval = evaluator_eval.unwrap_or_else(|| 
-        td.evaluator.eval_value(state)
-    );
+    let defer_eval = cfg!(feature = "neural-eval")
+        && threat_kind.is_some() && depth_left == Depth::from_i32(1);
 
-    td.ss[td.ply].evaluator_eval = evaluator_eval.into();
-
-    let static_eval = if td.evaluator.require_stabilize() && td.ply > 0 {
-        (-td.ss[td.ply - 1].evaluator_eval.unwrap_or(-evaluator_eval) + evaluator_eval) / 2
-    } else {
-        evaluator_eval
-    };
+    if static_eval.is_none() && !defer_eval {
+        static_eval = td.evaluator.evaluate(&state.board).into();
+    }
 
     td.ss[td.ply].static_eval = static_eval;
 
-    // razoring
-    if !NT::IS_PV
-        && threat_kind.is_none()
-        && !alpha.is_mate() && !beta.is_mate()
-        && depth_left <= params::RAZORING_MAX_DEPTH_LEFT
-        && static_eval + params::RAZORING_MARGIN[depth_left.value_usize()] < alpha
-    {
-        let score = quiescence_search::<R, { ThreatSearchKind::VCF }>(
-            td, &mut child_pv, Depth::ZERO, state, alpha, alpha + 1, false,
-        );
+    let pruning_eval = static_eval.ok().filter(|_| !NT::IS_PV && threat_kind.is_none());
 
-        if td.is_aborted() {
-            return Score::DRAW;
+    let is_improving = td.ply > 1
+        && pruning_eval.zip(td.ss[td.ply - 2].static_eval.ok())
+            .is_some_and(|(eval, prev)| eval > prev);
+
+    if let Some(static_eval) = pruning_eval {
+        // razoring
+        if !alpha.is_mate() && !beta.is_mate()
+            && depth_left <= params::RAZORING_MAX_DEPTH_LEFT
+            && static_eval + params::RAZORING_MARGIN[depth_left.value_usize()] < alpha
+        {
+            let score = quiescence_search::<R, { ThreatSearchKind::VCF }>(
+                td, &mut child_pv, Depth::ZERO, state, alpha, alpha + 1, false,
+            );
+
+            if td.is_aborted() {
+                return Score::DRAW;
+            }
+
+            if score <= alpha {
+                return score;
+            }
         }
 
-        if score <= alpha {
-            return score;
-        }
-    }
+        // reverse futility pruning
+        if !beta.is_mate() && depth_left <= params::RFP_MAX_DEPTH {
+            let mut margin = params::RFP_BASE + params::RFP_MUL * depth_left.value_i32()
+                - params::RFP_IMPROVING * i32::from(is_improving);
 
-    let static_eval_improvement = if td.ply > 1
-        && td.ss[td.ply - 2].evaluator_eval.is_some()
-    {
-        static_eval - td.ss[td.ply - 2].static_eval
-    } else {
-        Score::DRAW
-    }.value_i32();
+            if cut_node && !tt_pv {
+                margin = margin.min(params::RFP_CUT_MARGIN);
+            }
 
-    if !NT::IS_PV
-        && threat_kind.is_none()
-        && !beta.is_mate()
-        && depth_left <= params::RFP_MAX_DEPTH
-    {
-        let margin = params::RFP_BASE + params::RFP_MUL * depth_left.value_i32()
-            - params::RFP_IMPROVING * (static_eval_improvement > 0) as i32;
-
-        if static_eval - margin >= beta {
-            return (static_eval + beta) / 2;
+            if static_eval - margin >= beta {
+                return (static_eval + beta) / 2;
+            }
         }
     }
 
@@ -496,13 +460,11 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     let mut best_score = Score::NEG_INF;
     let mut best_move = MaybePos::NONE;
 
-    let mut moves_made = 0;
-    let mut searched_moves = 0;
+    let mut move_number = 0;
+    let mut node_expanded = false;
     let mut leading_move_score = i16::MIN;
 
-    let mut quiet_plied = Bitfield::ZERO_FILLED;
-    let mut three_plied = Bitfield::ZERO_FILLED;
-    let mut four_plied = Bitfield::ZERO_FILLED;
+    let mut searched = Bitfield::ZERO_FILLED;
 
     let tt_move = if NT::IS_ROOT {
         td.root_moves.first().map_or(tt_move, |root_move| root_move.pos.into())
@@ -522,18 +484,25 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             td.ensure_root_move(pos);
         }
 
-        moves_made += 1;
+        move_number += 1;
 
-        let policy_score = if move_score >= move_generator::KILLER_MOVE_SCORE {
-            pattern_ordering::score(&state.board, pos)
+        let pruning_score = if history_score.is_some() {
+            Some(move_score)
+        } else if move_picker.uses_policy() {
+            None
         } else {
-            move_score
+            Some(pattern_ordering::score(&state.board, pos))
         };
-        leading_move_score = leading_move_score.max(policy_score);
-        let policy_gap = leading_move_score as i32 - policy_score as i32;
 
-        let player_pattern = state.board.patterns.field[state.board.player_color][pos.idx_usize()];
-        let opponent_pattern = state.board.patterns.field[!state.board.player_color][pos.idx_usize()];
+        let pruning_gap = if let Some(score) = pruning_score {
+            leading_move_score = leading_move_score.max(score);
+            i32::from(leading_move_score) - i32::from(score)
+        } else {
+            0
+        };
+
+        let player_pattern = state.board.patterns.field[state.board.player][pos.idx_usize()];
+        let opponent_pattern = state.board.patterns.field[!state.board.player][pos.idx_usize()];
 
         let on_three = player_pattern.has_open_three();
         let on_four = player_pattern.has_any_four();
@@ -541,92 +510,81 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
         let is_tactical = on_three | on_four | on_opponent_three;
 
-        // late move pruning
-        if !NT::IS_PV
-            && (searched_moves == 0 || !best_score.is_lose())
-            && !is_tactical
+        // late move reduction
+        let reduction = if node_expanded
+            && depth_left > Depth::from_i32(2)
+            && (!NT::IS_ROOT || move_number > 2)
+            && move_score < move_generator::KILLER_MOVE_SCORE
             && threat_kind.is_none()
         {
+            let base = td.lookup_lmr_table(depth_left, move_number).value_i32();
+
+            let node_adjustment = i32::from(cut_node) - i32::from(NT::IS_PV);
+
+            let history_adjustment = match history_score {
+                Some(score) if score > 0 => -1,
+                Some(score) if score < -4096 => 1,
+                _ => 0,
+            };
+
+            let tactical_extension = i32::from(is_tactical && td.ply < 3);
+
+            (base + node_adjustment + history_adjustment - tactical_extension).max(0)
+        } else {
+            0
+        };
+
+        // late move pruning
+        if let Some(eval) = pruning_eval
+            && (!node_expanded || !best_score.is_lose())
+            && !is_tactical
+        {
             // move count pruning
-            let lmp_margin = lookup_lmp_mc_table(depth_left, static_eval_improvement > 0);
-            if moves_made >= lmp_margin && policy_gap > 192 {
+            let lmp_margin = lookup_lmp_mc_table(depth_left, is_improving);
+            if move_number >= lmp_margin && pruning_gap > 192 {
                 move_picker.skip_lp_quiets();
                 continue 'position_search;
             }
 
             // futility pruning
-            let fp_margin = params::FP_BASE + params::FP_MUL * depth_left.value_i32() * depth_left.value_i32();
-            if !alpha.is_win()
-                 && static_eval + fp_margin <= alpha
-            {
-                move_picker.skip_lp_quiets();
-                continue 'position_search;
+            if !alpha.is_win() {
+                let depth = depth_left.value_i32();
+                if eval + futility_margin(depth) <= alpha {
+                    move_picker.skip_lp_quiets();
+                    continue 'position_search;
+                }
+
+                let reduced_depth = (depth - reduction).max(2);
+                if reduction > 0 && eval + futility_margin(reduced_depth) <= alpha {
+                    continue 'position_search;
+                }
             }
         }
 
-        td.tt.prefetch(state.board.hash_key.set(state.board.player_color, pos));
+        td.tt.prefetch(state.board.hash_key.set(state.board.player, pos));
 
-        let (artifact, recovery_state) = state.play_mut(pos);
-        td.push_ply(pos, recovery_state);
-        td.evaluator.play(&state.board, artifact, pos.into());
+        td.play(state, pos);
 
         if threat_kind.is_none() {
-            if on_three {
-                three_plied.set(pos);
-            } else if on_four {
-                four_plied.set(pos);
-            } else {
-                quiet_plied.set(pos);
-            }
+            searched.set(pos);
         }
 
         let extend_three = on_three && threat_kind.is_none()
-            && !state.board.patterns.indexes[state.board.player_color].has_any_four()
-            && !state.board.patterns.effective_fork_four_field(!state.board.player_color).is_empty();
+            && !state.board.patterns.indexes[state.board.player].has_any_four()
+            && !state.board.patterns.effective_fork_four_field(!state.board.player).is_empty();
 
         let new_full_depth = depth_left - 1 + extend_three as i32;
-        let mut reduction = Depth::ZERO;
-
-        // late move reduction
-        if depth_left > Depth::from_i32(2)
-            && moves_made > 1 + NT::IS_ROOT as usize
-            && move_score < move_generator::KILLER_MOVE_SCORE
-            && threat_kind.is_none()
-        {
-            reduction = td.lookup_lmr_table(depth_left, moves_made);
-
-            // cut-node reduction
-            reduction += Depth::from_i32(cut_node as i32);
-
-            // reduction pv less
-            reduction -= Depth::from_i32(NT::IS_PV as i32);
-
-            // reduction tactical less
-            if is_tactical
-                && td.ply < 4
-            {
-                reduction -= Depth::from_i32(1);
-            }
-
-            // reduction history score
-            if let Some(history_score) = history_score {
-                if history_score > 0 {
-                    reduction -= Depth::from_i32(1);
-                } else if history_score < -4096 {
-                    reduction += Depth::from_i32(1);
-                }
-            }
-
-            reduction = reduction.clamp_value(new_full_depth - 1);
-        }
-
-        let new_depth = (new_full_depth - reduction).clamp_value(new_full_depth);
+        let new_depth = if reduction > 0 {
+            (new_full_depth - reduction).max(Depth::from_i32(1))
+        } else {
+            new_full_depth
+        };
 
         let nodes_before = td.batch_counter.count_local_exact();
 
-        searched_moves += 1;
+        let score = if !node_expanded { // full-window search
+            node_expanded = true;
 
-        let score = if moves_made == 1 { // full-window search
             -pvs::<R, TH, NT::NextType>(td, &mut child_pv, state, new_depth, -beta, -alpha, !NT::IS_PV && !cut_node)
         } else { // zero-window search
             let mut score = -pvs::<R, TH, OffPVNode>(
@@ -657,11 +615,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 += td.batch_counter.count_local_exact() - nodes_before;
         }
 
-        {
-            let recovery_state = td.pop_ply();
-            let artifact = state.undo_mut(recovery_state);
-            td.evaluator.undo(&state.board, artifact, pos.into());
-        }
+        td.undo(state, pos);
 
         if td.is_aborted() {
             return Score::DRAW;
@@ -679,25 +633,26 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
         best_score = score;
 
-        if score > alpha { // improve alpha
+        if score > alpha {
             best_move = pos.into();
             alpha = score;
 
-            if NT::IS_PV { // update pv-line
+            if NT::IS_PV {
                 pv.update(pos, &child_pv);
             }
 
-            if alpha >= beta { // beta cutoff
+            if alpha >= beta {
                 break 'position_search;
             }
         }
     }
 
-    if moves_made == 0 || searched_moves == 0 {
-        best_score = static_eval;
+    if !node_expanded {
+        best_score = static_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
+        static_eval = best_score.into();
     }
 
-    if NT::IS_ROOT && moves_made == 1 {
+    if NT::IS_ROOT && move_number == 1 {
         td.singular_root = true;
     }
 
@@ -707,12 +662,11 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let best_move = best_move.unwrap();
 
         if threat_kind.is_none() {
-            if !state.board.patterns.field[state.board.player_color][best_move.idx_usize()].is_tactical() {
+            if !state.board.patterns.field[state.board.player][best_move.idx_usize()].is_tactical() {
                 td.push_killer(best_move);
             }
 
-            td.ht.update_tactical(three_plied, four_plied, state.board.player_color, best_move, depth_left);
-            td.ht.update_quiet(&state.history, quiet_plied, state.board.player_color, best_move, depth_left);
+            td.ht.update(state, searched, best_move, depth_left);
         }
     }
 
@@ -722,12 +676,16 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         depth_left,
         0,
         Some(score_kind),
-        evaluator_eval.into(),
+        static_eval,
         transposition_table::encode_mate_distance(best_score, td.ply).into(),
         tt_pv | NT::IS_PV,
     );
 
     best_score
+}
+
+fn futility_margin(depth: i32) -> i32 {
+    params::FP_BASE + params::FP_MUL * depth * depth
 }
 
 fn lookup_lmp_mc_table(depth: Depth, is_improving: bool) -> usize {

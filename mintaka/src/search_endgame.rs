@@ -41,12 +41,12 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
     }
 
     // five
-    if let Some(pos) = state.board.patterns.five_pos[state.board.player_color][0].ok() {
+    if let Some(pos) = state.board.patterns.five_pos[state.board.player][0].ok() {
         return mate_in_ply(config, state, 1, Score::win_in(ply + 1), pos.into())
     }
 
     // opponent-five
-    if let five_pos = state.board.patterns.five_pos[!state.board.player_color]
+    if let five_pos = state.board.patterns.five_pos[!state.board.player]
         && let Some(pos) = five_pos[0].ok()
     {
         if R == RuleKind::Renju
@@ -63,12 +63,12 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
     }
 
     // open-or-double-four
-    if let Some(pos) = state.board.patterns.effective_fork_four_field(state.board.player_color).first_pos() {
+    if let Some(pos) = state.board.patterns.effective_fork_four_field(state.board.player).first_pos() {
         return mate_in_ply(config, state, 3, Score::win_in(ply + 3), pos.into());
     }
 
     // forbidden
-    if R == RuleKind::Renju && state.board.player_color == Color::White
+    if R == RuleKind::Renju && state.board.player == Color::White
         && let candidate_field = state.board.patterns.indexes[Color::White].closed_fours
             & state.board.patterns.candidate_forbidden_field
         && let Some(pos) = candidate_field.iter_hot_pos()
@@ -87,17 +87,17 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
     }
 
     // three-four fork
-    if let candidate_field = state.board.patterns.effective_fork_three_four_field(state.board.player_color)
+    if let candidate_field = state.board.patterns.effective_fork_three_four_field(state.board.player)
         && let Some(pos) = candidate_field.iter_hot_pos()
             .find_map(|pos| 'inspect: {
-                let direction = state.board.patterns.field[state.board.player_color][pos.idx_usize()].iter_closed_four_directions().next()?;
-                let defense = state.board.closed_four_response(state.board.player_color, pos, direction)?;
+                let direction = state.board.patterns.field[state.board.player][pos.idx_usize()].iter_closed_four_directions().next()?;
+                let defense = state.board.closed_four_response(state.board.player, pos, direction)?;
 
-                if state.board.patterns.field[!state.board.player_color][defense.idx_usize()].has_any_four() {
+                if state.board.patterns.field[!state.board.player][defense.idx_usize()].has_any_four() {
                     break 'inspect None;
                 }
 
-                if R != RuleKind::Renju || state.board.player_color == Color::White {
+                if R != RuleKind::Renju || state.board.player == Color::White {
                     break 'inspect Some(pos);
                 }
 
@@ -116,11 +116,11 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
     }
 
     // double three
-    if (R != RuleKind::Renju || state.board.player_color == Color::White)
-        && !state.board.patterns.indexes[!state.board.player_color].has_any_four()
-        && let Some(pos) = state.board.patterns.indexes[state.board.player_color].open_threes.iter_hot_pos()
+    if (R != RuleKind::Renju || state.board.player == Color::White)
+        && !state.board.patterns.indexes[!state.board.player].has_any_four()
+        && let Some(pos) = state.board.patterns.indexes[state.board.player].open_threes.iter_hot_pos()
             .find(|pos|
-                state.board.patterns.field[state.board.player_color][pos.idx_usize()].has_open_threes()
+                state.board.patterns.field[state.board.player][pos.idx_usize()].has_open_threes()
             )
     {
         return mate_in_ply(config, state, 5, Score::win_in(ply + 5), pos.into())
@@ -136,7 +136,7 @@ pub enum ThreatSearchKind {
     VCF, VCT, Forced,
 }
 
-pub fn min_endgame_stones<const T: ThreatSearchKind>() -> u8 {
+pub const fn min_endgame_stones<const T: ThreatSearchKind>() -> u8 {
     match T {
         ThreatSearchKind::VCF => 9,
         ThreatSearchKind::VCT => 6,
@@ -232,16 +232,14 @@ pub fn quiescence_search<const R: RuleKind, const T: ThreatSearchKind>(
         beta, is_pv,
     };
 
-    let center_pos = state.history.previous_action().unwrap();
-
     match T {
         ThreatSearchKind::VCF => {
-            match state.board.player_color {
+            match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, Score>(
-                    td, &context, pv, state, center_pos, depth_left, 0, alpha,
+                    td, &context, pv, state, pos::CENTER, depth_left, 0, alpha,
                 ),
                 Color::White => try_vcf::<R, { Color::White }, _, Score>(
-                    td, &context, pv, state, center_pos, depth_left, 0, alpha,
+                    td, &context, pv, state, pos::CENTER, depth_left, 0, alpha,
                 ),
             }
         },
@@ -264,7 +262,7 @@ pub fn endgame_proof<const R: RuleKind, const T: ThreatSearchKind>(
     let mut pv = PrincipalVariation::EMPTY;
     let proof = match T {
         ThreatSearchKind::VCF => {
-            match state.board.player_color {
+            match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, SequenceProof>(
                     td, &context, &mut pv, state, pos::CENTER, Depth::ZERO, 0, Score::NEG_INF,
                 ),
@@ -370,16 +368,24 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     }
 
     let mut tt_move = MaybePos::NONE;
-    let mut evaluator_eval = MaybeScore::NONE;
+    let mut cached_eval = MaybeScore::NONE;
     let mut tt_pv = context.is_pv;
+    let mut escape_vcf = false;
 
     if let Some(TTEntryBucketProbe { entry, .. }) = td.tt.probe(state.board.hash_key) {
         tt_move = entry.best_move;
-        evaluator_eval = MaybeScore::from(entry.eval as i32);
+        cached_eval = MaybeScore::from(entry.eval as i32);
         tt_pv |= entry.tt_flag.is_pv();
 
         let tt_score = MaybeScore::from(entry.score as i32);
         let score_kind = entry.tt_flag.maybe_score_kind();
+
+        escape_vcf = !Pf::COMPLETE_PROOF
+            && entry.depth > 0
+            && entry.tt_flag.age() != td.tt.age
+            && !entry.tt_flag.is_pv()
+            && score_kind.is_some()
+            && tt_score.ok().is_some_and(|score| !score.is_mate());
 
         if entry.depth == 0 && entry.quiescence_depth >= quiescence_depth {
             if Pf::COMPLETE_PROOF {
@@ -406,9 +412,9 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     let static_eval = if Pf::COMPLETE_PROOF {
         Score::DRAW
     } else {
-        evaluator_eval.unwrap_or_else(|| 
-            td.evaluator.eval_value(state)
-        )
+        let eval = cached_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
+        cached_eval = eval.into();
+        eval
     };
 
     let original_alpha = alpha;
@@ -508,12 +514,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
 
             let mut searched_response = MaybePos::NONE;
 
-            {
-                let (artifact, recovery_state) = state.play_mut(four_pos);
-                td.push_ply(four_pos, recovery_state);
-
-                td.evaluator.play(&state.board, artifact, four_pos.into());
-            }
+            td.play(state, four_pos);
 
             td.batch_counter.increment();
 
@@ -556,7 +557,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 }
 
                 let Some(response_pos) = response_pos.ok() else {
-                    break 'candidate Pf::stand_pat(-td.evaluator.eval_value(state));
+                    break 'candidate Pf::stand_pat(-td.evaluator.evaluate(&state.board));
                 };
 
                 if ply + 2 > depth::MAX_PLY {
@@ -565,11 +566,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
 
                 td.tt.prefetch(state.board.hash_key.set(!C, response_pos));
 
-                {
-                    let (artifact, recovery_state) = state.play_mut(response_pos);
-                    td.push_ply(response_pos, recovery_state);
-                    td.evaluator.play(&state.board, artifact, response_pos.into());
-                }
+                td.play(state, response_pos);
 
                 let mut proof = try_vcf::<R, C, TH, Pf>(
                     td, context, &mut child_pv, state, four_pos, depth_left - 2, vcf_ply + 2, alpha,
@@ -583,18 +580,14 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                     && state.board.patterns.five_pos[!C][0].is_none()
                     && !state.board.patterns.effective_fork_four_field(C).is_empty();
 
-                {
-                    let recovery_state = td.pop_ply();
-                    let artifact = state.undo_mut(recovery_state);
-                    td.evaluator.undo(&state.board, artifact, response_pos.into());
-                }
+                td.undo(state, response_pos);
 
                 if td.is_aborted() {
                     break 'candidate Pf::abort();
                 }
 
                 if (Pf::COMPLETE_PROOF || proof.score() > alpha) && proof.score().is_win() {
-                    let response_eval = td.evaluator.eval_value(state).into();
+                    let response_eval = td.evaluator.evaluate(&state.board).into();
 
                     td.tt.store(
                         state.board.hash_key,
@@ -619,11 +612,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 proof
             };
 
-            {
-                let recovery_state = td.pop_ply();
-                let artifact = state.undo_mut(recovery_state);
-                td.evaluator.undo(&state.board, artifact, four_pos.into());
-            }
+            td.undo(state, four_pos);
 
             if td.is_aborted() {
                 return Pf::abort();
@@ -675,13 +664,17 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         score_kind = Some(if best_score.is_win() { ScoreKind::LowerBound } else { ScoreKind::UpperBound });
     }
 
+    if escape_vcf && quiescence_depth != TTEntry::QUIESCENCE_PROVEN_DEPTH {
+        return best_proof;
+    }
+
     td.tt.store(
         state.board.hash_key,
         best_move,
         Depth::ZERO,
         quiescence_depth,
         score_kind,
-        evaluator_eval,
+        cached_eval,
         if score_kind.is_some() {
             transposition_table::encode_mate_distance(best_score, ply).into()
         } else {

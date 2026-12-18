@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod test_movegen {
     use mintaka::config::{Config, SearchObjective};
-    use mintaka::eval::evaluator::ActiveEvaluator;
+    use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
     use mintaka::memo::transposition_table::TranspositionTable;
     use mintaka::movegen::move_list::MainMoveEntry;
@@ -21,9 +21,7 @@ mod test_movegen {
             let config = Config::default();
             let history: History = $history.parse().unwrap();
 
-            let state = history.into();
-
-            let evaluator = ActiveEvaluator::<{ RuleKind::Renju }>::from_state(&state);
+            let state: GameState<{ RuleKind::Renju }> = history.into();
 
             let tt = TranspositionTable::new_with_size(config.tt_size);
             let ht = HistoryTable::empty();
@@ -35,7 +33,7 @@ mod test_movegen {
                 WorkerThread::<Instant>::default(), 0,
                 SearchObjective::Best,
                 config,
-                evaluator,
+                &state.board,
                 tt.view(),
                 ht,
                 &aborted,

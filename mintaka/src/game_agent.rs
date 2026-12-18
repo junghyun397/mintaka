@@ -1,6 +1,5 @@
 use crate::config::{Config, SearchObjective};
-use crate::eval::evaluator::ActiveEvaluator;
-use crate::game_state::{GameState, GameStateData};
+use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
 use crate::memo::transposition_table::{TTImportError, TranspositionTable};
 use crate::protocol::command::Command;
@@ -75,10 +74,9 @@ impl std::error::Error for GameError {}
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "GameAgentData<R>"))]
 pub struct GameAgent<const R: RuleKind> {
-    pub state: GameState<R>,
-    pub evaluator: ActiveEvaluator<R>,
+    state: GameState<R>,
     tt: TranspositionTable,
-    ht: HistoryTable,
+    ht: Box<HistoryTable>,
 }
 
 impl<const R: RuleKind> GameAgent<R> {
@@ -91,24 +89,20 @@ impl<const R: RuleKind> GameAgent<R> {
 
         Self {
             state,
-            evaluator: ActiveEvaluator::from_state(&state),
             tt,
-            ht: HistoryTable::empty(),
+            ht: Box::new(HistoryTable::empty()),
         }
+    }
+
+    pub fn state(&self) -> &GameState<R> {
+        &self.state
     }
 
     fn reinit_from_state(&mut self, state: GameState<R>) {
         self.state = state;
 
-        self.evaluator = ActiveEvaluator::from_state(&self.state);
-
         self.tt.clear();
-        self.ht = HistoryTable::empty();
-    }
-
-    fn sync_state(&mut self, data: GameStateData) {
-        self.state = data.into();
-        self.evaluator = ActiveEvaluator::from_state(&self.state);
+        *self.ht = HistoryTable::empty();
     }
 
     pub fn command(&mut self, command: Command) -> Result<CommandResult, GameError> {
@@ -127,8 +121,7 @@ impl<const R: RuleKind> GameAgent<R> {
                         return Err(GameError::ForbiddenMove);
                     }
 
-                    let (artifact, _) = self.state.play_mut(pos);
-                    self.evaluator.play(&self.state.board, artifact, pos.into());
+                    self.state.play_mut(pos);
 
                     if let Some(winner) = self.state.board.find_winner(pos) {
                         return Ok(CommandResult::finished(self.state.board.hash_key, GameResult::Win(winner)));
@@ -148,13 +141,11 @@ impl<const R: RuleKind> GameAgent<R> {
                     return Err(GameError::HashMismatch);
                 }
 
-                match self.state.history.last_action() {
-                    None => return Err(GameError::NoHistoryToUndo),
-                    Some(action) => {
-                        let artifact = self.state.undo_rebuild_mut();
-                        self.evaluator.undo(&self.state.board, artifact, action);
-                    }
+                if self.state.history.last_action().is_none() {
+                    return Err(GameError::NoHistoryToUndo);
                 }
+
+                self.state.undo_rebuild_mut();
             },
             Command::Set { hash, pos, color } => {
                 if hash != self.state.board.hash_key {
@@ -167,14 +158,13 @@ impl<const R: RuleKind> GameAgent<R> {
 
                 self.state.movegen_window.imprint_window(0, pos);
 
-                if self.state.board.player_color == color {
+                if self.state.board.player == color {
                     self.state.board.set_mut::<()>(pos);
                     self.state.board.switch_player_mut();
                 } else {
                     self.state.board.switch_player_mut();
                     self.state.board.set_mut::<()>(pos);
                 }
-                self.evaluator.init(&self.state.board);
             },
             Command::Unset { hash, pos, color } => {
                 if hash != self.state.board.hash_key {
@@ -183,7 +173,7 @@ impl<const R: RuleKind> GameAgent<R> {
 
                 match self.state.board.stone_kind(pos) {
                     Some(stone_color) if stone_color == color => {
-                        if self.state.board.player_color == color {
+                        if self.state.board.player == color {
                             self.state.board.switch_player_mut();
                             self.state.board.unset_mut::<()>(pos);
                         } else {
@@ -194,7 +184,6 @@ impl<const R: RuleKind> GameAgent<R> {
                     Some(_) => return Err(GameError::StoneColorMismatch),
                     None => return Err(GameError::StoneDoesNotExist),
                 }
-                self.evaluator.init(&self.state.board);
             },
             Command::Clear => {
                 self.reinit_from_state(GameState::empty());
@@ -203,7 +192,7 @@ impl<const R: RuleKind> GameAgent<R> {
                 self.reinit_from_state((*state).into());
             },
             Command::Sync(state) => {
-                self.sync_state(*state);
+                self.state = (*state).into();
             }
             Command::RebuildTT(size)  => {
                 self.tt.resize(size);
@@ -259,10 +248,6 @@ impl<const R: RuleKind> GameAgent<R> {
 
         response_sender.response(Response::Begins(computing_resource));
 
-        if self.evaluator.hash_key() != self.state.board.hash_key {
-            self.evaluator.init(&self.state.board)
-        }
-
         let tt_view = self.tt.view();
 
         let (main_td, result) = search_scope!(|s| {
@@ -273,9 +258,9 @@ impl<const R: RuleKind> GameAgent<R> {
                     WorkerThread::default(), tid,
                     search_objective,
                     config,
-                    self.evaluator.clone(),
+                    &state.board,
                     tt_view,
-                    self.ht,
+                    self.ht.clone(),
                     &aborted, &global_counter_in_1k
                 );
 
@@ -294,9 +279,9 @@ impl<const R: RuleKind> GameAgent<R> {
                 0,
                 search_objective,
                 config,
-                self.evaluator.clone(),
+                &state.board,
                 tt_view,
-                self.ht,
+                self.ht.clone(),
                 &aborted, &global_counter_in_1k,
             );
 
@@ -307,7 +292,7 @@ impl<const R: RuleKind> GameAgent<R> {
             (main_td, result)
         });
 
-        self.ht = *main_td.ht;
+        self.ht = main_td.ht;
 
         self.tt.increase_age();
         self.ht.increase_age();
@@ -329,7 +314,7 @@ impl<const R: RuleKind> GameAgent<R> {
 pub struct GameAgentData<const R: RuleKind> {
     state: GameState<R>,
     tt: Vec<u8>,
-    ht: HistoryTable,
+    ht: Box<HistoryTable>,
 }
 
 impl<const R: RuleKind> From<&GameAgent<R>> for GameAgentData<R> {
@@ -337,7 +322,7 @@ impl<const R: RuleKind> From<&GameAgent<R>> for GameAgentData<R> {
         Self {
             state: agent.state,
             tt: agent.tt.export(9),
-            ht: agent.ht,
+            ht: agent.ht.clone(),
         }
     }
 }
@@ -347,11 +332,9 @@ impl<const R: RuleKind> TryFrom<GameAgentData<R>> for GameAgent<R> {
 
     fn try_from(data: GameAgentData<R>) -> Result<Self, Self::Error> {
         let tt = TranspositionTable::import(data.tt)?;
-        let evaluator = ActiveEvaluator::from_state(&data.state);
 
         Ok(Self {
             state: data.state,
-            evaluator,
             tt,
             ht: data.ht,
         })

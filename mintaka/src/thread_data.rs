@@ -1,7 +1,7 @@
 use crate::batch_counter::BatchCounter;
 use crate::config::{Config, SearchObjective};
-use crate::eval::evaluator::ActiveEvaluator;
-use crate::game_state::RecoveryState;
+use crate::eval::Evaluator;
+use crate::game_state::{GameState, RecoveryState};
 use crate::memo::history_table::HistoryTable;
 use crate::memo::transposition_table::TTView;
 use crate::params;
@@ -11,6 +11,7 @@ use crate::thread_type::ThreadType;
 use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
+use rusty_renju::board::Board;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
@@ -80,8 +81,7 @@ impl From<&RootMove> for SearchResult {
 #[derive(Debug, Copy, Clone)]
 pub struct SearchFrame {
     pub pos: MaybePos,
-    pub evaluator_eval: MaybeScore,
-    pub static_eval: Score,
+    pub static_eval: MaybeScore,
     pub on_pv: bool,
     pub searching: MaybePos,
 }
@@ -89,8 +89,7 @@ pub struct SearchFrame {
 impl SearchFrame {
     pub const EMPTY: Self = Self {
         pos: MaybePos::NONE,
-        evaluator_eval: MaybeScore::NONE,
-        static_eval: Score::DRAW,
+        static_eval: MaybeScore::NONE,
         on_pv: false,
         searching: MaybePos::NONE,
     };
@@ -120,12 +119,12 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub tid: u32,
     pub config: Config,
 
-    pub evaluator: ActiveEvaluator<R>,
+    pub evaluator: Evaluator<R>,
 
     pub tt: TTView<'a>,
     pub ht: Box<HistoryTable>,
     pub ss: Box<[SearchFrame; depth::MAX_PLY_SLOTS]>,
-    pub recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
+    recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
     pub killers: Box<[[MaybePos; KILLER_MOVE_SLOTS]; depth::MAX_PLY_SLOTS]>,
     pub debug_statics: Box<[DebugStatics; depth::MAX_PLY_SLOTS]>,
 
@@ -149,9 +148,9 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         tid: u32,
         search_objective: SearchObjective,
         config: Config,
-        evaluator: ActiveEvaluator<R>,
+        board: &Board<R>,
         tt: TTView<'a>,
-        ht: HistoryTable,
+        ht: impl Into<Box<HistoryTable>>,
         aborted: &'a AtomicBool,
         global_counter_in_1k: &'a AtomicU32,
     ) -> Self {
@@ -161,8 +160,11 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             tid,
             config,
             tt,
-            evaluator,
-            ht: Box::new(ht),
+            #[cfg(feature = "neural-eval")]
+            evaluator: Evaluator::new(),
+            #[cfg(not(feature = "neural-eval"))]
+            evaluator: Evaluator::new(board),
+            ht: ht.into(),
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
             recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
             killers: Box::new([[MaybePos::NONE; 2]; depth::MAX_PLY_SLOTS]),
@@ -220,22 +222,35 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         self.aborted.load(Ordering::Relaxed)
     }
 
-    pub fn lookup_lmr_table(&self, depth_left: Depth, moves_made: usize) -> Depth {
+    pub fn lookup_lmr_table(&self, depth_left: Depth, move_number: usize) -> Depth {
         let depth_clamped = depth_left.clamp_value(Depth::from_i32(63)).value_i32();
-        let moves_made_clamped = moves_made.clamp(0, depth::MAX_PLY);
+        let move_index = move_number.min(depth::MAX_PLY);
 
-        self.lmr_table[depth_clamped as usize][moves_made_clamped]
+        self.lmr_table[depth_clamped as usize][move_index]
     }
 
-    pub fn push_ply(&mut self, pos: Pos, recovery_state: RecoveryState) {
-        self.recovery_states[self.ply] = recovery_state;
+    #[inline]
+    pub fn play(&mut self, state: &mut GameState<R>, pos: Pos) {
+        let (artifact, recovery) = state.play_mut(pos);
+        self.recovery_states[self.ply] = recovery;
         self.ply += 1;
         self.ss[self.ply].pos = pos.into();
+
+        #[cfg(feature = "neural-eval")]
+        self.evaluator.play(pos, artifact);
+        #[cfg(not(feature = "neural-eval"))]
+        self.evaluator.update(&state.board, artifact, pos);
     }
 
-    pub fn pop_ply(&mut self) -> &RecoveryState {
+    #[inline]
+    pub fn undo(&mut self, state: &mut GameState<R>, pos: Pos) {
         self.ply -= 1;
-        &self.recovery_states[self.ply]
+        let artifact = state.undo_mut(&self.recovery_states[self.ply]);
+
+        #[cfg(feature = "neural-eval")]
+        self.evaluator.undo(pos, artifact);
+        #[cfg(not(feature = "neural-eval"))]
+        self.evaluator.update(&state.board, artifact, pos);
     }
 
     pub fn push_killer(&mut self, pos: Pos) {

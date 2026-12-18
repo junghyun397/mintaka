@@ -103,7 +103,7 @@ fn text_protocol<const R: RuleKind>(
     for MessagePacket { message, ack } in message_receiver {
         match message {
             Message::Command(command) => {
-                let command = command.into_command(&config, game_agent.state.board.hash_key);
+                let command = command.into_command(&config, game_agent.state().board.hash_key);
 
                 let response = execute_command(&mut game_agent, command);
 
@@ -144,7 +144,7 @@ fn text_protocol<const R: RuleKind>(
                     timer.consume(best_move.run_time(timer.time_unit));
 
                     let command = Command::Play {
-                        hash: game_agent.state.board.hash_key,
+                        hash: game_agent.state().board.hash_key,
                         pos: best_move.best_move.into(),
                         draw_condition: config.draw_condition,
                     };
@@ -159,7 +159,7 @@ fn text_protocol<const R: RuleKind>(
                 }
 
                 if interactive {
-                    stdio_out(Ok(TextProtocolResponse::Multiline(format_board(&game_agent.state, true))))
+                    stdio_out(Ok(TextProtocolResponse::Multiline(format_board(game_agent.state(), true))))
                 }
 
                 continue;
@@ -208,12 +208,12 @@ fn text_protocol<const R: RuleKind>(
                     }
                     StatusCommand::Board { show_last_moves } => {
                         stdio_out(Ok(TextProtocolResponse::Multiline(
-                            format_board(&game_agent.state, show_last_moves)))
+                            format_board(game_agent.state(), show_last_moves)))
                         );
                     }
                     StatusCommand::History => {
                         stdio_out(Ok(TextProtocolResponse::Response(
-                            game_agent.state.history.to_string()
+                            game_agent.state().history.to_string()
                         )));
                     }
                     StatusCommand::Time => {

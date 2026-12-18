@@ -114,7 +114,7 @@ pub struct SessionResultResponse {
 
 impl Debug for SessionResultResponse {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}, {}", self.game_agent.state.history, self.best_move.best_move)
+        write!(f, "{}, {}", self.game_agent.state().history, self.best_move.best_move)
     }
 }
 
@@ -304,7 +304,7 @@ impl Session {
 
     pub fn board_hash_key(&self) -> Result<HashKey, AppError> {
         let hash_key = match &self.state {
-            AgentState::Agent(agent) => agent.state.board.hash_key,
+            AgentState::Agent(agent) => agent.state().board.hash_key,
             AgentState::Permit(_) => return Err(AppError::SessionInComputing),
         };
 
