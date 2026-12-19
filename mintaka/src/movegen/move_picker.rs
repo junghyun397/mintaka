@@ -8,8 +8,6 @@ use rusty_renju::bitfield::Bitfield;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::empty::Empty;
-use std::cmp::PartialEq;
-use crate::memo::history_table::MAX_HISTORY_SCORE;
 
 #[derive(Eq, PartialEq, Copy, Clone)]
 pub enum ThreatComplexKind {
@@ -31,8 +29,6 @@ enum MoveStage {
     TT,
     Killer,
     Generate,
-    HighHistory,
-    Policy,
     Moves,
 }
 
@@ -72,8 +68,13 @@ impl<const R: RuleKind> MovePicker<R> {
 
     pub fn set_policy(&mut self, enabled: bool) {
         self.use_policy = enabled
+            && self.threat_kind.is_none()
             && cfg!(feature = "neural-eval")
-            && !cfg!(feature = "disable-neural-eval-policy")
+            && !cfg!(feature = "disable-neural-eval-policy");
+    }
+
+    pub fn uses_policy(&self) -> bool {
+        self.use_policy
     }
 
     pub fn next(
@@ -96,7 +97,7 @@ impl<const R: RuleKind> MovePicker<R> {
                             score: move_generator::TT_MOVE_SCORE,
                             lp_quiet: false,
                             history_score: None,
-                            policy_bonus: 0,
+                            ordering_bonus: 0,
                         });
                     }
                 }
@@ -121,7 +122,7 @@ impl<const R: RuleKind> MovePicker<R> {
                                 score: move_generator::KILLER_MOVE_SCORE,
                                 lp_quiet: false,
                                 history_score: None,
-                                policy_bonus: 0,
+                                ordering_bonus: 0,
                             });
                         }
                     }
@@ -129,44 +130,18 @@ impl<const R: RuleKind> MovePicker<R> {
                 MoveStage::Generate => {
                     if let Some(threat_kind) = self.threat_kind {
                         let responses = threat_kind.bitfield()
-                            | state.board.patterns.indexes[state.board.player_color].closed_fours;
+                            | state.board.patterns.indexes[state.board.player].closed_fours;
 
-                        move_generator::generate_moves::<_, true>(&mut self.moves_buffer, td, state, responses);
+                        move_generator::generate_moves::<_, true>(&mut self.moves_buffer, td, state, responses, false);
                     } else {
-                        let field = state.board.legal_field(state.board.player_color) 
+                        let field = state.board.legal_field(state.board.player)
                             & state.movegen_window.movegen_field;
 
-                        move_generator::generate_moves::<_, false>(&mut self.moves_buffer, td, state, field);
+                        move_generator::generate_moves::<_, false>(&mut self.moves_buffer, td, state, field, self.use_policy);
                     }
 
                     if self.skip_lp_quiets {
                         self.moves_buffer.retain(|entry| !entry.lp_quiet);
-                    }
-
-                    if self.use_policy && self.threat_kind.is_none() {
-                        self.moves_buffer.retain(|entry| self.occupied_moves.is_cold(entry.pos));
-                        self.stage = MoveStage::HighHistory;
-                        continue;
-                    }
-
-                    self.stage = MoveStage::Moves;
-                }
-                MoveStage::HighHistory => {
-                    if let Some(index) = self.moves_buffer.find_best_index()
-                        && let entry = self.moves_buffer.moves[index]
-                        && entry.history_score.is_some_and(|score| score as i32 >= MAX_HISTORY_SCORE / 4)
-                    {
-                        self.moves_buffer.consume_index(index);
-                        self.occupied_moves.set(entry.pos);
-                        return Some(entry);
-                    }
-
-                    self.stage = MoveStage::Policy;
-                }
-                MoveStage::Policy => {
-                    #[cfg(feature = "neural-eval")]
-                    for entry in self.moves_buffer.iter_mut() {
-                        entry.policy_bonus = td.evaluator.policy_ordering_bonus(&state.board, entry.pos);
                     }
 
                     self.stage = MoveStage::Moves;
@@ -195,7 +170,7 @@ impl<const R: RuleKind> MovePicker<R> {
     fn is_forced_legal(&self, state: &GameState<R>, pos: Pos) -> bool {
         if let Some(threat_kind) = self.threat_kind {
             threat_kind.bitfield().is_hot(pos)
-                || state.board.patterns.field[state.board.player_color][pos.idx_usize()].has_closed_four()
+                || state.board.patterns.field[state.board.player][pos.idx_usize()].has_closed_four()
         } else {
             true
         }

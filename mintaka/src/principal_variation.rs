@@ -2,6 +2,7 @@ use crate::utils::depth;
 use rusty_renju::impl_debug_from_display;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use std::fmt::{Display, Formatter};
+use std::ops::Deref;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
 
@@ -17,16 +18,12 @@ pub struct PrincipalVariation {
 impl PrincipalVariation {
     pub const EMPTY: Self = Self { line: [MaybePos::NONE; depth::MAX_PLY], top: 0 };
 
-    pub fn moves(&self) -> &[MaybePos] {
-        &self.line[0 .. self.top]
-    }
-
     pub fn clear(&mut self) {
         self.top = 0;
     }
 
     pub fn first(&self) -> MaybePos {
-        self.moves().first().copied().unwrap_or(MaybePos::NONE)
+        self.deref().first().copied().unwrap_or(MaybePos::NONE)
     }
 
     pub fn set(&mut self, head: Pos) {
@@ -50,14 +47,22 @@ impl PrincipalVariation {
             *slot = pos.into();
         }
 
-        self.line[N .. top].copy_from_slice(rest.moves());
+        self.line[N .. top].copy_from_slice(rest);
         self.top = top;
+    }
+}
+
+impl Deref for PrincipalVariation {
+    type Target = [MaybePos];
+
+    fn deref(&self) -> &Self::Target {
+        &self.line[..self.top]
     }
 }
 
 impl Display for PrincipalVariation {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self.moves())
+        write!(f, "{:?}", self.deref())
     }
 }
 
@@ -82,13 +87,13 @@ impl TryFrom<Vec<MaybePos>> for PrincipalVariation {
 
 impl From<&PrincipalVariation> for Vec<MaybePos> {
     fn from(pv: &PrincipalVariation) -> Self {
-        pv.moves().to_vec()
+        pv.to_vec()
     }
 }
 
 #[cfg(feature = "serde")]
 impl serde::Serialize for PrincipalVariation {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: serde::Serializer {
-        self.moves().serialize(serializer)
+        self.deref().serialize(serializer)
     }
 }

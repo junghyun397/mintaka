@@ -1,3 +1,4 @@
+use std::ops::{Deref, DerefMut};
 use rusty_renju::notation::pos::{self, Pos};
 use rusty_renju::utils::empty::Empty;
 
@@ -6,7 +7,7 @@ pub struct MainMoveEntry {
     pub pos: Pos,
     pub score: i16,
     pub history_score: Option<i16>,
-    pub policy_bonus: i16,
+    pub ordering_bonus: i16,
     pub lp_quiet: bool,
 }
 
@@ -22,7 +23,7 @@ pub trait MoveEntry: Copy {
 
 impl MoveEntry for MainMoveEntry {
     fn ordering_score(&self) -> i16 {
-        self.score.saturating_add(self.policy_bonus)
+        self.score.saturating_add(self.ordering_bonus)
     }
 }
 
@@ -38,7 +39,7 @@ pub type EndgameMoveList = MoveList<EndgameMoveEntry, { pos::BOARD_SIZE }>;
 
 #[derive(Debug)]
 pub struct MoveList<E: MoveEntry, const N: usize> {
-    pub moves: [E; N],
+    moves: [E; N],
     top: usize,
 }
 
@@ -48,15 +49,21 @@ impl<E: MoveEntry, const N: usize> Empty for MoveList<E, N> {
     }
 }
 
+impl<E: MoveEntry, const N: usize> Deref for MoveList<E, N> {
+    type Target = [E];
+
+    fn deref(&self) -> &Self::Target {
+        &self.moves[..self.top]
+    }
+}
+
+impl<E: MoveEntry, const N: usize> DerefMut for MoveList<E, N> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.moves[..self.top]
+    }
+}
+
 impl<E: MoveEntry, const N: usize> MoveList<E, N> {
-    pub fn is_empty(&self) -> bool {
-        self.top == 0
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut E> {
-        self.moves[..self.top].iter_mut()
-    }
-
     pub fn unit(entry: E) -> Self {
         let mut moves = Self::empty();
         moves.push(entry);
