@@ -50,8 +50,8 @@ def main():
 
     parser.add_argument("--elo0", type=float, default=0.0)
     parser.add_argument("--elo1", type=float, default=10.0)
-    parser.add_argument("--alpha", type=float, default=0.1)
-    parser.add_argument("--beta", type=float, default=0.1)
+    parser.add_argument("--alpha", type=float, default=0.12)
+    parser.add_argument("--beta", type=float, default=0.12)
 
     config = arena.Config(parser.parse_args())
     log.configure(config.args.log_level)

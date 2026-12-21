@@ -4,6 +4,8 @@ services:
     build:
       context: ..
       dockerfile: mintaka_arena/Dockerfile
+      additional_contexts:
+        git_metadata: ../.git
     image: mintaka-arena-worker:latest
     network_mode: host
     environment:

@@ -447,14 +447,13 @@ def load_openings(config: Config) -> list[Opening]:
     if not openings:
         raise Exception("openings-file contains no openings")
 
-    rng = random.Random(config.args.seed)
-
-    rng.shuffle(openings)
-
     if len(openings) < config.args.max_openings:
         repeats = config.args.max_openings // len(openings)
         remainder = config.args.max_openings % len(openings)
         openings = openings * repeats + openings[:remainder]
-        rng.shuffle(openings)
+
+    rng = random.Random(config.args.seed)
+
+    rng.shuffle(openings)
 
     return openings

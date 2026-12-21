@@ -17,9 +17,9 @@ ENV RUSTFLAGS="-C target-cpu=${TARGET_CPU}"
 RUN cargo build --locked --release -p rusty_renju_c \
     && cp target/release/librusty_renju_c.so rusty_renju_c/
 
-RUN python3 -B -m mintaka_arena.build --rule="$RULE" --base-ref="$BASE_REF" --target-ref="$TARGET_REF"
+COPY --from=git_metadata / .git/
 
-RUN rm -rf mintaka_arena/cloud_worker
+RUN python3 -B -m mintaka_arena.build --rule="$RULE" --base-ref="$BASE_REF" --target-ref="$TARGET_REF"
 
 FROM scratch
 COPY --from=builder /app/rusty_renju_c/*.py /app/rusty_renju_c/librusty_renju_c.so /rusty_renju_c/

@@ -21,6 +21,7 @@ def main():
     command = [
         "docker", "build", f"--platform={platform}",
         "-f", "mintaka_arena/cloud_worker/Dockerfile",
+        "--build-context", "git_metadata=.git",
         "--output", "type=tar,dest=-",
         *[f"--build-arg={name.upper()}={value}" for name, value in args.items() if value],
         ".",

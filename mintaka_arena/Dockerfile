@@ -14,4 +14,6 @@ RUN rustup toolchain install --profile minimal
 RUN cargo build --locked --release -p rusty_renju_c \
     && cp target/release/librusty_renju_c.so rusty_renju_c/
 
+COPY --from=git_metadata / .git/
+
 ENTRYPOINT ["bash", "/app/mintaka/mintaka_arena/docker.sh"]
