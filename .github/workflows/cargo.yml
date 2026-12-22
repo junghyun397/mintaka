@@ -32,7 +32,10 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-cargo-
 
-    - name: Build
+    - name: Build neural eval
+      run: cargo build --workspace --all-targets --verbose --features neural-eval-renju
+
+    - name: Build heuristic eval
       run: cargo build --workspace --all-targets --verbose
 
   test:

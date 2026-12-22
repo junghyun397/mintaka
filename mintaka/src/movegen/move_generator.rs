@@ -260,7 +260,7 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
         let (score, ordering_bonus) = if let Some(policy) = &policy {
             let (history_score, continuation_bonus, threat_bonus) = history_scores;
             let history_bonus = history_score / POLICY_HISTORY_DIVISOR + continuation_bonus + threat_bonus;
-            (2 * policy.score(pos) + history_bonus / 2, 0)
+            (3 * policy.score(pos) + history_bonus / 2, 0)
         } else {
             pattern_scores::<R, ON_THREAT>(&state.board, pos, is_tactical, history_scores)
         };

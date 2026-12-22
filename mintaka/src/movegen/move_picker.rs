@@ -70,7 +70,6 @@ impl<const R: RuleKind> MovePicker<R> {
         self.use_policy = enabled
             && self.threat_kind.is_none()
             && cfg!(feature = "neural-eval")
-            && !cfg!(feature = "disable-neural-eval-policy");
     }
 
     pub fn uses_policy(&self) -> bool {

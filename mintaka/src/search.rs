@@ -1,7 +1,7 @@
 use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
-use crate::memo::tt_entry::{TTEntry, TTEntryBucketProbe};
+use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator;
 use crate::movegen::move_list::MainMoveEntry;
 use crate::movegen::move_picker::{MovePicker, ThreatComplexKind};
@@ -15,7 +15,6 @@ use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
 use rusty_renju::bitfield::Bitfield;
-use rusty_renju::const_for;
 use rusty_renju::notation::pos::{self, MaybePos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
@@ -79,7 +78,7 @@ pub fn iterative_deepening<const R: RuleKind, TH: ThreadType>(
     td.clear_root_moves();
 
     let starting_depth = Depth::from_i32(td.tid as i32 % 10 + 1);
-    'iterative_deepening: for depth in starting_depth.value_i32() ..= td.config.max_depth().value_i32() {
+    'iterative_deepening: for depth in starting_depth.to_i32() ..= td.config.max_depth().to_i32() {
         let depth = Depth::from_i32(depth);
 
         let iter_score = if depth < Depth::from_i32(5) {
@@ -324,7 +323,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     if depth_left <= Depth::ZERO {
         return if state.board.stones >= min_endgame_stones::<{ ThreatSearchKind::VCF }>() {
             quiescence_search::<R, { ThreatSearchKind::VCF }>(
-                td, pv, depth_left.min(Depth::ZERO), state, alpha, beta, NT::IS_PV,
+                td, pv, Depth::ZERO, state, alpha, beta, NT::IS_PV,
             )
         } else {
             td.evaluator.evaluate(&state.board)
@@ -356,23 +355,31 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     let tt_move: MaybePos;
     let tt_pv: bool;
 
-    let tt_entry = td.tt.probe(state.board.hash_key);
+    let excluded_move = td.ss[td.ply].excluded_move;
+    let singular_search = excluded_move.is_some();
+    let mut singular_beta = None;
 
-    if let Some(TTEntryBucketProbe { entry, .. }) = tt_entry {
+    if singular_search {
+        static_eval = td.ss[td.ply].static_eval;
+        tt_move = MaybePos::NONE;
+        tt_pv = false;
+    } else if let Some(TTEntryBucketProbe { entry, .. }) = td.tt.probe(state.board.hash_key) {
+        let tt_depth = entry.depth();
         let entry_tt_score = MaybeScore::from_i32(entry.score as i32);
         static_eval = MaybeScore::from_i32(entry.eval as i32);
         tt_move = entry.best_move;
-        tt_pv = entry.tt_flag.is_pv();
+        tt_pv = entry.is_pv();
 
         // tt-cutoff
         if !NT::IS_PV
             && entry_tt_score.is_some()
-            && (
-                depth_left.value_i32() <= entry.depth as i32 
-                    || entry.quiescence_depth == TTEntry::QUIESCENCE_PROVEN_DEPTH
-            )
+            && match tt_depth {
+                TTDepth::Pvs(depth) => depth >= depth_left,
+                TTDepth::Quiescence(_) => false,
+                TTDepth::Proven => true,
+            }
             && let entry_tt_score = transposition_table::decode_mate_distance(entry_tt_score.unwrap(), td.ply)
-            && match entry.tt_flag.maybe_score_kind() {
+            && match entry.score_kind() {
                 Some(ScoreKind::LowerBound) => entry_tt_score >= beta,
                 Some(ScoreKind::UpperBound) => entry_tt_score <= alpha,
                 Some(ScoreKind::Exact) => true,
@@ -391,22 +398,38 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
             return entry_tt_score;
         }
+
+        // precheck singular extension
+        if !NT::IS_ROOT
+            && depth_left >= params::SINGULAR_MIN_DEPTH
+            && Depth::from_i32(td.ply as i32) < depth_left
+            && let TTDepth::Pvs(depth) = tt_depth
+            && depth >= depth_left - Depth::from_i32(2)
+            && matches!(entry.score_kind(), Some(ScoreKind::LowerBound | ScoreKind::Exact))
+            && let Some(score) = entry_tt_score.ok()
+            && !score.is_mate()
+        {
+            let margin = (params::SINGULAR_MARGIN * depth_left).to_i32();
+            singular_beta = Some((score - margin).clamp_non_mate());
+        }
     } else {
         static_eval = MaybeScore::NONE;
         tt_move = MaybePos::NONE;
         tt_pv = NT::IS_PV;
     }
 
+    // Internal Iterative REduction
     if !NT::IS_ROOT
+        && !singular_search
         && threat_kind.is_none()
         && tt_move.is_none()
         && depth_left >= Depth::from_i32(5)
     {
-        depth_left -= Depth::from_i32(1);
+        depth_left -= Depth::UNIT;
     }
 
     let defer_eval = cfg!(feature = "neural-eval")
-        && threat_kind.is_some() && depth_left == Depth::from_i32(1);
+        && threat_kind.is_some() && depth_left <= Depth::UNIT;
 
     if static_eval.is_none() && !defer_eval {
         static_eval = td.evaluator.evaluate(&state.board).into();
@@ -414,7 +437,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     td.ss[td.ply].static_eval = static_eval;
 
-    let pruning_eval = static_eval.ok().filter(|_| !NT::IS_PV && threat_kind.is_none());
+    let pruning_eval = static_eval.ok().filter(|_| !NT::IS_PV && threat_kind.is_none() && !singular_search);
 
     let is_improving = td.ply > 1
         && pruning_eval.zip(td.ss[td.ply - 2].static_eval.ok())
@@ -424,7 +447,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         // razoring
         if !alpha.is_mate() && !beta.is_mate()
             && depth_left <= params::RAZORING_MAX_DEPTH_LEFT
-            && static_eval + params::RAZORING_MARGIN[depth_left.value_usize()] < alpha
+            && static_eval + razoring_margin(depth_left) < alpha
         {
             let score = quiescence_search::<R, { ThreatSearchKind::VCF }>(
                 td, &mut child_pv, Depth::ZERO, state, alpha, alpha + 1, false,
@@ -441,7 +464,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
         // reverse futility pruning
         if !beta.is_mate() && depth_left <= params::RFP_MAX_DEPTH {
-            let mut margin = params::RFP_BASE + params::RFP_MUL * depth_left.value_i32()
+            let mut margin = params::RFP_BASE + (params::RFP_MUL * depth_left).to_i32()
                 - params::RFP_IMPROVING * i32::from(is_improving);
 
             if cut_node && !tt_pv {
@@ -476,7 +499,9 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     move_picker.set_policy(NT::IS_PV || depth_left >= Depth::from_i32(4));
 
     'position_search: while let Some(MainMoveEntry { pos, score: move_score, history_score, .. }) = move_picker.next(td, state) {
-        if !state.board.is_legal_move(pos) {
+        if !state.board.is_legal_move(pos)
+            || excluded_move == pos.into()
+        {
             continue;
         }
 
@@ -517,21 +542,30 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             && move_score < move_generator::KILLER_MOVE_SCORE
             && threat_kind.is_none()
         {
-            let base = td.lookup_lmr_table(depth_left, move_number).value_i32();
+            let mut reduction = td.lmr_table.lookup(depth_left, move_number);
 
-            let node_adjustment = i32::from(cut_node) - i32::from(NT::IS_PV);
+            if cut_node {
+                reduction += params::LMR_NODE;
+            }
 
-            let history_adjustment = match history_score {
-                Some(score) if score > 0 => -1,
-                Some(score) if score < -4096 => 1,
-                _ => 0,
-            };
+            if NT::IS_PV {
+                reduction -= params::LMR_NODE;
+            }
 
-            let tactical_extension = i32::from(is_tactical && td.ply < 3);
+            match history_score {
+                Some(score) if score > 0 => reduction -= params::LMR_HISTORY,
+                Some(score) if score < -4096 => reduction += params::LMR_HISTORY,
+                _ => (),
+            }
 
-            (base + node_adjustment + history_adjustment - tactical_extension).max(0)
+            // extension
+            if is_tactical && td.ply < 3 {
+                reduction -= params::LMR_TACTICAL;
+            }
+
+            reduction.max(Depth::ZERO)
         } else {
-            0
+            Depth::ZERO
         };
 
         // late move pruning
@@ -540,26 +574,45 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             && !is_tactical
         {
             // move count pruning
-            let lmp_margin = lookup_lmp_mc_table(depth_left, is_improving);
-            if move_number >= lmp_margin && pruning_gap > 192 {
+            if move_number >= lmp_margin(depth_left, is_improving) && pruning_gap > 192 {
                 move_picker.skip_lp_quiets();
                 continue 'position_search;
             }
 
             // futility pruning
             if !alpha.is_win() {
-                let depth = depth_left.value_i32();
-                if eval + futility_margin(depth) <= alpha {
+                if eval + futility_margin(depth_left) <= alpha {
                     move_picker.skip_lp_quiets();
                     continue 'position_search;
                 }
 
-                let reduced_depth = (depth - reduction).max(2);
-                if reduction > 0 && eval + futility_margin(reduced_depth) <= alpha {
+                let reduced_depth = (depth_left - reduction).max(Depth::from_i32(2));
+                if reduction > Depth::ZERO && eval + futility_margin(reduced_depth) <= alpha {
                     continue 'position_search;
                 }
             }
         }
+
+        // singular extension
+        let singular = if let Some(threshold) = singular_beta
+            && tt_move == pos.into()
+        {
+            let probe_depth = depth_left * params::SINGULAR_PROBE_FACTOR;
+
+            td.ss[td.ply].excluded_move = tt_move;
+            let alternative = pvs::<R, TH, OffPVNode>(
+                td, &mut child_pv, state, probe_depth, threshold - 1, threshold, cut_node,
+            );
+            td.ss[td.ply].excluded_move = MaybePos::NONE;
+
+            if td.is_aborted() {
+                return Score::DRAW;
+            }
+
+            alternative < threshold
+        } else {
+            false
+        };
 
         td.tt.prefetch(state.board.hash_key.set(state.board.player, pos));
 
@@ -569,13 +622,22 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             searched.set(pos);
         }
 
+        // extension
         let extend_three = on_three && threat_kind.is_none()
             && !state.board.patterns.indexes[state.board.player].has_any_four()
             && !state.board.patterns.effective_fork_four_field(!state.board.player).is_empty();
 
-        let new_full_depth = depth_left - 1 + extend_three as i32;
-        let new_depth = if reduction > 0 {
-            (new_full_depth - reduction).max(Depth::from_i32(1))
+        let extension = if singular {
+            params::SINGULAR_EXTENSION
+        } else if extend_three {
+            params::THREE_EXTENSION
+        } else {
+            Depth::ZERO
+        };
+
+        let new_full_depth = depth_left - Depth::UNIT + extension;
+        let new_depth = if reduction > Depth::ZERO {
+            (new_full_depth - reduction).max(Depth::UNIT)
         } else {
             new_full_depth
         };
@@ -647,6 +709,10 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         }
     }
 
+    if singular_search {
+        return best_score;
+    }
+
     if !node_expanded {
         best_score = static_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
         static_eval = best_score.into();
@@ -673,8 +739,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     td.tt.store(
         state.board.hash_key,
         best_move,
-        depth_left,
-        0,
+        TTDepth::Pvs(depth_left),
         Some(score_kind),
         static_eval,
         transposition_table::encode_mate_distance(best_score, td.ply).into(),
@@ -684,27 +749,26 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     best_score
 }
 
-fn futility_margin(depth: i32) -> i32 {
-    params::FP_BASE + params::FP_MUL * depth * depth
+fn futility_margin(depth: Depth) -> i32 {
+    params::FP_BASE + (params::FP_MUL * depth * depth).to_i32()
 }
 
-fn lookup_lmp_mc_table(depth: Depth, is_improving: bool) -> usize {
-    let clamped_depth = (depth.value_i32() - 1).min(11) as usize;
+fn razoring_margin(depth: Depth) -> i32 {
+    let index = (depth.to_i32() as usize).min(params::RAZORING_MARGIN.len() - 1);
+    let low = params::RAZORING_MARGIN[index].value_i32();
+    let high = params::RAZORING_MARGIN[(index + 1).min(params::RAZORING_MARGIN.len() - 1)].value_i32();
 
-    LMP_MC_TABLE[is_improving as usize][clamped_depth]
+    low + ((high - low) * depth.fract()).to_i32()
 }
 
-const LMP_MC_TABLE: [[usize; 12]; 2] = build_lmp_mc_table();
+fn lmp_margin(depth: Depth, is_improving: bool) -> usize {
+    let units = (depth - Depth::UNIT).value().clamp(0, 11 * Depth::SCALE);
 
-const fn build_lmp_mc_table() -> [[usize; 12]; 2] {
-    let mut lmp_table = [[0; 12]; 2];
+    let divisor = if is_improving {
+        params::LMP_DIV_IMPROVING
+    } else {
+        params::LMP_DIV_NON_IMPROVING
+    };
 
-    const_for!(depth in 0, 12; {
-        let pow_depth = depth as f64 * depth as f64;
-
-        lmp_table[0][depth] = params::LMP_BASE + (pow_depth / params::LMP_DIV_NON_IMPROVING) as usize;
-        lmp_table[1][depth] = params::LMP_BASE + (pow_depth / params::LMP_DIV_IMPROVING) as usize;
-    });
-
-    lmp_table
+    params::LMP_BASE + (units * units / (divisor * Depth::SCALE)) as usize
 }

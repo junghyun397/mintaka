@@ -1,6 +1,7 @@
 use crate::config::{Config, SearchObjective};
 use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
+use crate::memo::lmr_table::LmrTable;
 use crate::memo::transposition_table::TranspositionTable;
 use crate::protocol::nodes::Nodes;
 use crate::protocol::response::NullResponseSender;
@@ -16,7 +17,7 @@ use rusty_renju::notation::pos::Pos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
 use rusty_renju::utils::empty::Empty;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,8 @@ pub fn solve_endgame<const R: RuleKind>(
 
     let start_time = Instant::now();
 
+    static LMR_TABLE: LazyLock<LmrTable> = LazyLock::new(|| LmrTable::build(1));
+
     let mut td = ThreadData::new(
         MainThread::new(
             NullResponseSender,
@@ -57,6 +60,7 @@ pub fn solve_endgame<const R: RuleKind>(
         SearchObjective::Best, config,
         &state.board,
         tt.view(),
+        &LMR_TABLE,
         ht,
         &aborted,
         &global_counter_1k,

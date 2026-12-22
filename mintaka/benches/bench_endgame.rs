@@ -7,6 +7,7 @@ mod bench_endgame {
     use mintaka::config::{Config, SearchObjective};
     use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
+    use mintaka::memo::lmr_table::LmrTable;
     use mintaka::memo::transposition_table::TranspositionTable;
     use mintaka::search_endgame::{ThreatSearchKind, endgame_proof};
     use mintaka::thread_data::ThreadData;
@@ -26,9 +27,11 @@ mod bench_endgame {
         let global_counter_in_1k = AtomicU32::new(0);
         let aborted = AtomicBool::new(false);
 
+        let config = Config::default();
+        let lmr_table = LmrTable::build(config.workers);
         let mut td = ThreadData::new(
-            WorkerThread::<Instant>::default(), 0, SearchObjective::Best, Config::default(),
-            &state.board, tt.view(), HistoryTable::empty(), &aborted, &global_counter_in_1k,
+            WorkerThread::<Instant>::default(), 0, SearchObjective::Best, config,
+            &state.board, tt.view(), &lmr_table, HistoryTable::empty(), &aborted, &global_counter_in_1k,
         );
 
         b.iter(|| {

@@ -1,4 +1,4 @@
-use crate::memo::tt_entry::{TTEntry, TTEntryBucket, TTEntryBucketProbe, TTFlag};
+use crate::memo::tt_entry::{TTDepth, TTEntry, TTEntryBucket, TTEntryBucketProbe};
 use crate::protocol::nodes::Nodes;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
@@ -42,7 +42,7 @@ impl TranspositionTable {
 
     pub fn increase_age(&self) {
         self.age.try_update(Ordering::Acquire, Ordering::Relaxed, |age|
-            Some(age.wrapping_add(1) & TTFlag::MAX_AGE)
+            Some(age.wrapping_add(1) & TTEntry::MAX_AGE)
         ).unwrap();
     }
 
@@ -152,7 +152,7 @@ pub struct TTView<'a> {
 
 impl TTView<'_> {
     fn relative_age(&self, age: u8) -> u8 {
-        self.age.wrapping_sub(age) & TTFlag::MAX_AGE
+        self.age.wrapping_sub(age) & TTEntry::MAX_AGE
     }
 
     fn calculate_index(&self, key: HashKey) -> usize {
@@ -175,80 +175,64 @@ impl TTView<'_> {
         &self,
         key: HashKey,
         best_move: MaybePos,
-        depth: Depth,
-        quiescence_depth: u8,
+        depth: TTDepth,
         maybe_score_kind: Option<ScoreKind>,
         eval: MaybeScore,
         score: MaybeScore,
         is_pv: bool,
     ) {
-        let idx = self.calculate_index(key);
+        let bucket = &self.table[self.calculate_index(key)];
 
-        let bucket = &self.table[idx];
+        if let Some(TTEntryBucketProbe { slot, entry }) = bucket.probe(key) {
+            if match (depth, entry.depth()) {
+                (TTDepth::Proven, TTDepth::Proven) => match maybe_score_kind {
+                    Some(ScoreKind::Exact) => true,
+                    Some(ScoreKind::LowerBound) => score.unwrap_unchecked() >= entry.score as i32,
+                    Some(ScoreKind::UpperBound) => score.unwrap_unchecked() <= entry.score as i32,
+                    None => false,
+                },
+                (TTDepth::Proven, _) => true,
+                (_, TTDepth::Proven) => false,
+                _ if self.age != entry.age() => true,
+                (TTDepth::Pvs(new), TTDepth::Pvs(old)) => {
+                    maybe_score_kind == Some(ScoreKind::Exact)
+                        || new + Depth::from_i32(3 + 4 * is_pv as i32) > old
+                }
+                (TTDepth::Quiescence(new), TTDepth::Quiescence(old)) => new >= old,
+                (TTDepth::Pvs(_), TTDepth::Quiescence(_)) => true,
+                (TTDepth::Quiescence(_), TTDepth::Pvs(_)) => false,
+            } {
+                let best_move = best_move.or(entry.best_move);
+                let eval = eval.or(MaybeScore::from(entry.eval as i32));
 
-        if let Some(TTEntryBucketProbe { slot, entry: exist_entry }) = bucket.probe(key) {
-            let should_replace = if quiescence_depth == TTEntry::QUIESCENCE_PROVEN_DEPTH {
-                exist_entry.quiescence_depth != TTEntry::QUIESCENCE_PROVEN_DEPTH
-                    || maybe_score_kind == Some(ScoreKind::Exact)
-                    || match maybe_score_kind {
-                        Some(ScoreKind::LowerBound) => score.unwrap_unchecked() >= exist_entry.score as i32,
-                        Some(ScoreKind::UpperBound) => score.unwrap_unchecked() <= exist_entry.score as i32,
-                        _ => false,
-                    }
-            } else if exist_entry.quiescence_depth == TTEntry::QUIESCENCE_PROVEN_DEPTH {
-                false
-            } else if depth == Depth::ZERO && exist_entry.depth == 0 {
-                self.age != exist_entry.tt_flag.age()
-                    || quiescence_depth >= exist_entry.quiescence_depth
-            } else {
-                self.age != exist_entry.tt_flag.age()
-                    || depth > Depth::ZERO && (maybe_score_kind == Some(ScoreKind::Exact)
-                    || depth.value_i32() + 3 + 4 * is_pv as i32 > exist_entry.depth as i32)
-            };
-
-            if should_replace {
-                let entry = TTEntry {
-                    best_move: best_move.or(exist_entry.best_move),
-                    tt_flag: TTFlag::new(self.age, maybe_score_kind, is_pv),
-                    depth: depth.value_i32() as u8,
-                    quiescence_depth,
-                    eval: eval.or(MaybeScore::from(exist_entry.eval as i32)).unwrap_unchecked() as i16,
-                    score: score.unwrap_unchecked() as i16,
-                };
+                let entry = TTEntry::new(self.age, best_move, depth, maybe_score_kind, eval, score, is_pv);
 
                 bucket.store(slot, key, entry);
             }
         } else {
             let entries = bucket.load_entries();
 
-            let victim_slot =
-                if let Some(slot) = entries.iter().position(|&entry| entry == 0) {
-                    slot
-                } else {
-                    entries
-                        .map(|entry| {
-                            let entry = TTEntry::from(entry);
+            let slot = if let Some(slot) = entries.iter().position(|&entry| entry == 0) {
+                slot
+            } else {
+                entries.into_iter()
+                    .enumerate()
+                    .min_by_key(|&(_, entry)| {
+                        let entry = TTEntry::from(entry);
+                        let depth = match entry.depth() {
+                            TTDepth::Pvs(depth) => depth,
+                            TTDepth::Quiescence(depth) => Depth::from_i32(i32::from(depth) / 20),
+                            TTDepth::Proven => Depth::from_i32(12),
+                        };
 
-                            entry.depth as i32
-                                + entry.quiescence_depth as i32 / 20
-                                - 6 * self.relative_age(entry.tt_flag.age()) as i32
-                        })
-                        .into_iter()
-                        .enumerate()
-                        .min_by_key(|(_, score)| *score)
-                        .unwrap().0
-                };
-
-            let entry = TTEntry {
-                best_move,
-                tt_flag: TTFlag::new(self.age, maybe_score_kind, is_pv),
-                depth: depth.value_i32() as u8,
-                quiescence_depth,
-                eval: eval.unwrap_unchecked() as i16,
-                score: score.unwrap_unchecked() as i16,
+                        depth - Depth::from_i32(6 * self.relative_age(entry.age()) as i32)
+                    })
+                    .unwrap().0
             };
 
-            bucket.store(victim_slot, key, entry);
+            let entry = TTEntry::new(self.age, best_move, depth, maybe_score_kind, eval, score, is_pv);
+
+            bucket.store(slot, key, entry);
         }
     }
 

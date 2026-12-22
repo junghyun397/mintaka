@@ -3,6 +3,7 @@ mod test_movegen {
     use mintaka::config::{Config, SearchObjective};
     use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
+    use mintaka::memo::lmr_table::LmrTable;
     use mintaka::memo::transposition_table::TranspositionTable;
     use mintaka::movegen::move_list::MainMoveEntry;
     use mintaka::movegen::move_picker::MovePicker;
@@ -24,6 +25,7 @@ mod test_movegen {
             let state: GameState<{ RuleKind::Renju }> = history.into();
 
             let tt = TranspositionTable::new_with_size(config.tt_size);
+            let lmr_table = LmrTable::build(config.workers);
             let ht = HistoryTable::empty();
 
             let global_counter_in_1k = AtomicU32::new(0);
@@ -35,6 +37,7 @@ mod test_movegen {
                 config,
                 &state.board,
                 tt.view(),
+                &lmr_table,
                 ht,
                 &aborted,
                 &global_counter_in_1k

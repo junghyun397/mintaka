@@ -1,7 +1,9 @@
+use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
 use rusty_renju::assert_struct_sizes;
 use rusty_renju::hash_key::HashKey;
 use rusty_renju::notation::pos::MaybePos;
+use rusty_renju::notation::score::MaybeScore;
 use std::simd::Simd;
 use std::simd::cmp::SimdPartialEq;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,72 +12,79 @@ const KEY_SIZE: usize = 21;
 const KEY_MASK: u64 = !(u64::MAX << KEY_SIZE as u64);
 const KEY_SHIFT: u64 = 64 - KEY_SIZE as u64;
 
-// age(5), is_pv(1) , score_kind(2)
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-#[repr(transparent)]
-pub struct TTFlag(u8);
-
-impl TTFlag {
-    pub const MAX_AGE: u8 = 0b11111;
-
-    pub fn new(age: u8, maybe_score_kind: Option<ScoreKind>, is_pv: bool) -> Self {
-        let score_kind = maybe_score_kind.map_or(0, ScoreKind::into);
-
-        Self(score_kind | ((is_pv as u8) << 2) | age << 3)
-    }
-
-    pub fn new_simple(age: u8, score_kind: ScoreKind, is_pv: bool) -> Self {
-        Self(age << 3 | ((is_pv as u8) << 2) | score_kind as u8)
-    }
-
-    pub fn maybe_score_kind(&self) -> Option<ScoreKind> {
-        let source = self.0 & 0b11;
-
-        (source != 0).then(|| unsafe { std::mem::transmute::<u8, ScoreKind>(source) })
-    }
-
-    pub fn score_kind(&self) -> ScoreKind {
-        let source = self.0 & 0b11;
-
-        debug_assert_ne!(source, 0);
-
-        unsafe { std::mem::transmute::<u8, ScoreKind>(self.0 & 0b11) }
-    }
-
-    pub fn is_pv(&self) -> bool {
-        (self.0 >> 2) & 0b1 == 0b1
-    }
-
-    pub fn set_score_kind(&mut self, score_kind: ScoreKind) {
-        self.0 = (self.0 & !0b11) | score_kind as u8;
-    }
-
-    pub fn set_pv(&mut self, is_pv: bool) {
-        self.0 = (self.0 & !(0b1 << 2)) | ((is_pv as u8) << 2);
-    }
-
-    pub fn age(&self) -> u8 {
-        self.0 >> 3
-    }
-
-    pub fn set_age(&mut self, age: u8) {
-        self.0 = (self.0 & !(0b11111 << 3)) | (age << 3);
-    }
+pub enum TTDepth {
+    Pvs(Depth),
+    Quiescence(u8),
+    Proven,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[repr(C, align(8))]
 pub struct TTEntry {
     pub best_move: MaybePos, // 8
-    pub tt_flag: TTFlag, // 8
-    pub depth: u8, // 8
-    pub quiescence_depth: u8, // 8
+    flags: u8, // age(4), is_qsearch(1), is_pv(1), score_kind(2)
+    depth: u16, // 16
     pub eval: i16, // 16
     pub score: i16, // 16
 }
 
 impl TTEntry {
-    pub const QUIESCENCE_PROVEN_DEPTH: u8 = u8::MAX;
+    pub const MAX_AGE: u8 = 0b1111;
+
+    const DEPTH_SHIFT: u32 = (Depth::SCALE / 256).ilog2();
+
+    pub fn new(
+        age: u8,
+        best_move: MaybePos,
+        depth: TTDepth,
+        score_kind: Option<ScoreKind>,
+        eval: MaybeScore,
+        score: MaybeScore,
+        is_pv: bool,
+    ) -> Self {
+        let (depth, is_qsearch) = match depth {
+            TTDepth::Pvs(depth) => ((depth.value() >> Self::DEPTH_SHIFT) as u16, false),
+            TTDepth::Quiescence(depth) => (u16::from(depth), true),
+            TTDepth::Proven => (u16::MAX, true),
+        };
+
+        let flags = (age << 4) | ((is_qsearch as u8) << 3) | ((is_pv as u8) << 2)
+            | score_kind.map_or(0, u8::from);
+
+        Self {
+            best_move,
+            flags,
+            depth,
+            eval: eval.unwrap_unchecked() as i16,
+            score: score.unwrap_unchecked() as i16,
+        }
+    }
+
+    pub fn age(&self) -> u8 {
+        self.flags >> 4
+    }
+
+    pub fn is_pv(&self) -> bool {
+        self.flags & 0b0100 != 0
+    }
+
+    pub fn score_kind(&self) -> Option<ScoreKind> {
+        match self.flags & 0b11 {
+            1 => Some(ScoreKind::UpperBound),
+            2 => Some(ScoreKind::LowerBound),
+            3 => Some(ScoreKind::Exact),
+            _ => None,
+        }
+    }
+
+    pub fn depth(&self) -> TTDepth {
+        match (self.flags & 0b1000 != 0, self.depth) {
+            (false, depth) => TTDepth::Pvs(Depth::from_value(i32::from(depth) << Self::DEPTH_SHIFT)),
+            (true, u16::MAX) => TTDepth::Proven,
+            (true, depth) => TTDepth::Quiescence(depth as u8),
+        }
+    }
 }
 
 assert_struct_sizes!(TTEntry, size=8, align=8);
@@ -187,7 +196,7 @@ impl TTEntryBucket {
             .map(|entry| {
                 let entry = entry.load(Ordering::Relaxed);
 
-                (entry != 0 && TTEntry::from(entry).tt_flag.age() == reference_age) as usize
+                (entry != 0 && TTEntry::from(entry).age() == reference_age) as usize
             })
             .sum()
     }

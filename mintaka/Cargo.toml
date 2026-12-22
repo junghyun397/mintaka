@@ -9,7 +9,6 @@ neural-eval-renju = ["neural-eval"]
 neural-eval-gomoku = ["neural-eval"]
 neural-eval-freestyle = ["neural-eval"]
 neural-eval-fat = ["neural-eval-renju", "neural-eval-gomoku", "neural-eval-freestyle"]
-disable-neural-eval-policy = []
 
 debug-statics = []
 compress-tt = ["dep:lz4"]

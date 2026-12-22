@@ -101,7 +101,8 @@ impl HistoryTable {
         } else {
             params::HT_QUIET_BONUS_MUL
         };
-        let bonus = depth.value_i32().pow(2) * multiplier;
+
+        let bonus = (multiplier * depth * depth).to_i32();
 
         update_gravity_score(&mut entry.quiet_three_four[quiet_three_four_index(attack)], sign * bonus);
         update_recent_score(&mut entry.threats[threat_index(defense)][threat_index(attack)], sign);

@@ -1,6 +1,7 @@
 use crate::config::{Config, SearchObjective};
 use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
+use crate::memo::lmr_table::LmrTable;
 use crate::memo::transposition_table::{TTImportError, TranspositionTable};
 use crate::protocol::command::Command;
 pub use crate::protocol::response::{ComputingResource, Response, ResponseSender};
@@ -77,6 +78,7 @@ pub struct GameAgent<const R: RuleKind> {
     state: GameState<R>,
     tt: TranspositionTable,
     ht: Box<HistoryTable>,
+    lmr_table: Box<LmrTable>,
 }
 
 impl<const R: RuleKind> GameAgent<R> {
@@ -86,11 +88,14 @@ impl<const R: RuleKind> GameAgent<R> {
 
     pub fn from_state(config: Config, state: GameState<R>) -> Self {
         let tt = TranspositionTable::new_with_size(config.tt_size);
+        
+        let lmr_table = Box::new(LmrTable::build(config.workers));
 
         Self {
             state,
             tt,
             ht: Box::new(HistoryTable::empty()),
+            lmr_table,
         }
     }
 
@@ -250,6 +255,10 @@ impl<const R: RuleKind> GameAgent<R> {
 
         let tt_view = self.tt.view();
 
+        if self.lmr_table.require_rebuild(config.workers) {
+            self.lmr_table = Box::new(LmrTable::build(config.workers));
+        }
+
         let (main_td, result) = search_scope!(|s| {
             let state = self.state;
 
@@ -260,6 +269,7 @@ impl<const R: RuleKind> GameAgent<R> {
                     config,
                     &state.board,
                     tt_view,
+                    &self.lmr_table,
                     self.ht.clone(),
                     &aborted, &global_counter_in_1k
                 );
@@ -281,6 +291,7 @@ impl<const R: RuleKind> GameAgent<R> {
                 config,
                 &state.board,
                 tt_view,
+                &self.lmr_table,
                 self.ht.clone(),
                 &aborted, &global_counter_in_1k,
             );
@@ -337,6 +348,7 @@ impl<const R: RuleKind> TryFrom<GameAgentData<R>> for GameAgent<R> {
             state: data.state,
             tt,
             ht: data.ht,
+            lmr_table: Box::new(LmrTable::build(1)),
         })
     }
 }

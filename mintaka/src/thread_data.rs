@@ -4,7 +4,7 @@ use crate::eval::Evaluator;
 use crate::game_state::{GameState, RecoveryState};
 use crate::memo::history_table::HistoryTable;
 use crate::memo::transposition_table::TTView;
-use crate::params;
+use crate::memo::lmr_table::LmrTable;
 use crate::principal_variation::PrincipalVariation;
 use crate::search::SearchResult;
 use crate::thread_type::ThreadType;
@@ -83,7 +83,7 @@ pub struct SearchFrame {
     pub pos: MaybePos,
     pub static_eval: MaybeScore,
     pub on_pv: bool,
-    pub searching: MaybePos,
+    pub excluded_move: MaybePos,
 }
 
 impl SearchFrame {
@@ -91,7 +91,7 @@ impl SearchFrame {
         pos: MaybePos::NONE,
         static_eval: MaybeScore::NONE,
         on_pv: false,
-        searching: MaybePos::NONE,
+        excluded_move: MaybePos::NONE,
     };
 }
 
@@ -122,13 +122,12 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub evaluator: Evaluator<R>,
 
     pub tt: TTView<'a>,
+    pub lmr_table: &'a LmrTable,
     pub ht: Box<HistoryTable>,
     pub ss: Box<[SearchFrame; depth::MAX_PLY_SLOTS]>,
     recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
     pub killers: Box<[[MaybePos; KILLER_MOVE_SLOTS]; depth::MAX_PLY_SLOTS]>,
     pub debug_statics: Box<[DebugStatics; depth::MAX_PLY_SLOTS]>,
-
-    pub lmr_table: Box<[[Depth; depth::MAX_PLY_SLOTS]; 64]>,
 
     pub root_moves: Vec<RootMove>,
     pub root_indexes: [u8; pos::BOARD_SIZE],
@@ -150,6 +149,7 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         config: Config,
         board: &Board<R>,
         tt: TTView<'a>,
+        lmr_table: &'a LmrTable,
         ht: impl Into<Box<HistoryTable>>,
         aborted: &'a AtomicBool,
         global_counter_in_1k: &'a AtomicU32,
@@ -160,6 +160,7 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             tid,
             config,
             tt,
+            lmr_table,
             #[cfg(feature = "neural-eval")]
             evaluator: Evaluator::new(),
             #[cfg(not(feature = "neural-eval"))]
@@ -168,7 +169,6 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
             recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
             killers: Box::new([[MaybePos::NONE; 2]; depth::MAX_PLY_SLOTS]),
-            lmr_table: Box::new(build_lmr_table(config)),
             debug_statics: Box::new([DebugStatics::EMPTY; depth::MAX_PLY_SLOTS]),
             root_moves: Vec::with_capacity(pos::BOARD_SIZE),
             root_indexes: [u8::MAX; pos::BOARD_SIZE],
@@ -222,13 +222,6 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         self.aborted.load(Ordering::Relaxed)
     }
 
-    pub fn lookup_lmr_table(&self, depth_left: Depth, move_number: usize) -> Depth {
-        let depth_clamped = depth_left.clamp_value(Depth::from_i32(63)).value_i32();
-        let move_index = move_number.min(depth::MAX_PLY);
-
-        self.lmr_table[depth_clamped as usize][move_index]
-    }
-
     #[inline]
     pub fn play(&mut self, state: &mut GameState<R>, pos: Pos) {
         let (artifact, recovery) = state.play_mut(pos);
@@ -267,21 +260,4 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             self.killers[self.ply + 2] = [MaybePos::NONE; 2];
         }
     }
-}
-
-fn build_lmr_table(config: Config) -> [[Depth; depth::MAX_PLY_SLOTS]; 64] {
-    let mut lmr_table = [[Depth::ZERO; depth::MAX_PLY_SLOTS]; 64];
-
-    let worker_factor = 1.0 + (config.workers.min(16) as f64) / 100.0;
-    let lmr_div = params::LMR_DIV * worker_factor;
-
-    for depth in 1..64 {
-        for played in 1..depth::MAX_PLY_SLOTS {
-            lmr_table[depth][played] = Depth::from_i32(
-                (params::LMR_BASE + (depth as f64).ln() * (played as f64).ln() / lmr_div) as i32,
-            );
-        }
-    }
-
-    lmr_table
 }
