@@ -1,3 +1,7 @@
+variable "VERSION" {
+  default = ""
+}
+
 variable "PLATFORMS" {
   default = {
     linux-x86-64   = "x86_64-unknown-linux-gnu"
@@ -21,7 +25,7 @@ function "build_args" {
   result = {
     RUST_TARGET = PLATFORMS[platform]
     RUSTFLAGS   = CPU_FLAGS[isa]
-    ARTIFACT    = "mintaka-${platform}-${isa}"
+    ARTIFACT    = "mintaka-${VERSION != "" ? "${VERSION}-" : ""}${platform}-${isa}"
   }
 }
 
