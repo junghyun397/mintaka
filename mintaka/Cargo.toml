@@ -9,8 +9,8 @@ neural-eval-renju = ["neural-eval"]
 neural-eval-gomoku = ["neural-eval"]
 neural-eval-freestyle = ["neural-eval"]
 neural-eval-fat = ["neural-eval-renju", "neural-eval-gomoku", "neural-eval-freestyle"]
+enable-pmu = []
 
-debug-statics = []
 compress-tt = ["dep:lz4"]
 
 serde = ["dep:serde", "dep:serde_with", "rusty_renju/serde"]

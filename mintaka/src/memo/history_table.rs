@@ -17,14 +17,6 @@ pub const MAX_HISTORY_SCORE: i32 = (i16::MAX / 2) as i32;
 
 #[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HistoryTable {
-    main: ColorContainer<MainHistory>,
-    continuation_last: ColorContainer<ContinuationHistory>,
-    continuation_previous: ColorContainer<ContinuationHistory>,
-}
-
-#[derive(Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct MainHistory(
     #[cfg_attr(feature = "serde", serde(with = "As::<[Same; pos::BOARD_SIZE]>"))]
     [HistoryEntry; pos::BOARD_SIZE],
@@ -42,6 +34,14 @@ struct HistoryEntry {
 struct ContinuationHistory {
     #[cfg_attr(feature = "serde", serde(with = "As::<Box<[[Same; pos::BOARD_SIZE]; pos::BOARD_SIZE]>>"))]
     rows: Box<[[i8; pos::BOARD_SIZE]; pos::BOARD_SIZE]>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HistoryTable {
+    main: ColorContainer<MainHistory>,
+    continuation_last: ColorContainer<ContinuationHistory>,
+    continuation_previous: ColorContainer<ContinuationHistory>,
 }
 
 pub struct HistoryView<'a> {

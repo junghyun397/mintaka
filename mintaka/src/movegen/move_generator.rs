@@ -17,8 +17,8 @@ use rusty_renju::slice::Slice;
 use rusty_renju::utils::empty::Empty;
 
 pub const TT_MOVE_SCORE: i16 = Score::MATE.value_i32() as i16 - 300;
-pub const KILLER_MOVE_SCORE: i16 = Score::INF.value_i32() as i16 - 1000;
 
+const KILLER_BONUS: i16 = 64;
 const TACTICAL_HISTORY_DIVISOR: i16 = 64;
 const RESPONSE_HISTORY_DIVISOR: i16 = 128;
 const QUIET_HISTORY_DIVISOR: i16 = 512;
@@ -244,6 +244,7 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     let opponent_patterns = &state.board.patterns.field[!color];
 
     let history = td.ht.view(state);
+    let killers = td.killers[td.ply];
 
     for pos in field.iter_hot_pos() {
         let idx = pos.idx_usize();
@@ -267,6 +268,8 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
         #[cfg(not(feature = "neural-eval"))]
         let (score, ordering_bonus) = pattern_scores::<R, ON_THREAT>(&state.board, pos, is_tactical, history_scores);
 
+        let killer_bonus = if killers.contains(&pos.into()) { KILLER_BONUS } else { 0 };
+
         let lp_quiet = !ON_THREAT
             && !is_tactical
             && !opponent_patterns[idx].has_open_three();
@@ -275,7 +278,7 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
             pos,
             score,
             history_score: Some(history_scores.0),
-            ordering_bonus,
+            ordering_bonus: ordering_bonus + killer_bonus,
             lp_quiet,
         });
     }

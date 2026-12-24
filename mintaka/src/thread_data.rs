@@ -3,8 +3,8 @@ use crate::config::{Config, SearchObjective};
 use crate::eval::Evaluator;
 use crate::game_state::{GameState, RecoveryState};
 use crate::memo::history_table::HistoryTable;
-use crate::memo::transposition_table::TTView;
 use crate::memo::lmr_table::LmrTable;
+use crate::memo::transposition_table::TTView;
 use crate::principal_variation::PrincipalVariation;
 use crate::search::SearchResult;
 use crate::thread_type::ThreadType;
@@ -95,23 +95,6 @@ impl SearchFrame {
     };
 }
 
-#[derive(Clone, Copy)]
-pub struct DebugStatics {
-    pub visited_nodes: u32,
-    pub sum_cutoff_distance: u32,
-    pub sum_tt_hit: u32,
-    pub sum_tt_cutoff: u32,
-}
-
-impl DebugStatics {
-    const EMPTY: Self = Self {
-        visited_nodes: 0,
-        sum_cutoff_distance: 0,
-        sum_tt_hit: 0,
-        sum_tt_cutoff: 0,
-    };
-}
-
 #[derive(Clone)]
 pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub thread_type: TH,
@@ -127,7 +110,8 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub ss: Box<[SearchFrame; depth::MAX_PLY_SLOTS]>,
     recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
     pub killers: Box<[[MaybePos; KILLER_MOVE_SLOTS]; depth::MAX_PLY_SLOTS]>,
-    pub debug_statics: Box<[DebugStatics; depth::MAX_PLY_SLOTS]>,
+    #[cfg(feature = "enable-pmu")]
+    pub pmu: Box<[Pmu; depth::MAX_PLY_SLOTS]>,
 
     pub root_moves: Vec<RootMove>,
     pub root_indexes: [u8; pos::BOARD_SIZE],
@@ -169,7 +153,8 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
             recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
             killers: Box::new([[MaybePos::NONE; 2]; depth::MAX_PLY_SLOTS]),
-            debug_statics: Box::new([DebugStatics::EMPTY; depth::MAX_PLY_SLOTS]),
+            #[cfg(feature = "enable-pmu")]
+            pmu: Box::new([Pmu::EMPTY; depth::MAX_PLY_SLOTS]),
             root_moves: Vec::with_capacity(pos::BOARD_SIZE),
             root_indexes: [u8::MAX; pos::BOARD_SIZE],
             singular_root: false,

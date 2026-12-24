@@ -8,6 +8,9 @@ neural-eval-renju = ["mintaka/neural-eval-renju"]
 neural-eval-gomoku = ["mintaka/neural-eval-gomoku"]
 neural-eval-freestyle = ["mintaka/neural-eval-freestyle"]
 neural-eval-fat = ["mintaka/neural-eval-fat"]
+
+enable-pmu = ["mintaka/enable-pmu"]
+
 default = []
 
 [[bin]]

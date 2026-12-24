@@ -495,7 +495,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         tt_move
     };
 
-    let mut move_picker = MovePicker::init_new(tt_move, td.killers[td.ply], threat_kind);
+    let mut move_picker = MovePicker::init_new(tt_move, threat_kind);
     move_picker.set_policy(NT::IS_PV || depth_left >= Depth::from_i32(4));
 
     'position_search: while let Some(MainMoveEntry { pos, score: move_score, history_score, .. }) = move_picker.next(td, state) {
@@ -539,7 +539,6 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let reduction = if node_expanded
             && depth_left > Depth::from_i32(2)
             && (!NT::IS_ROOT || move_number > 2)
-            && move_score < move_generator::KILLER_MOVE_SCORE
             && threat_kind.is_none()
         {
             let mut reduction = td.lmr_table.lookup(depth_left, move_number);

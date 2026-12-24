@@ -1,7 +1,6 @@
 use crate::game_state::GameState;
 use crate::movegen::move_generator;
 use crate::movegen::move_list::{MainMoveEntry, MainMoveList, MoveList};
-use crate::thread_data;
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
 use rusty_renju::bitfield::Bitfield;
@@ -27,7 +26,6 @@ impl ThreatComplexKind {
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum MoveStage {
     TT,
-    Killer,
     Generate,
     Moves,
 }
@@ -37,25 +35,17 @@ pub struct MovePicker<const R: RuleKind> {
     stage: MoveStage,
     moves_buffer: MainMoveList,
     tt_move: MaybePos,
-    killer_moves: [MaybePos; thread_data::KILLER_MOVE_SLOTS],
-    occupied_moves: Bitfield,
     skip_lp_quiets: bool,
     use_policy: bool,
 }
 
 impl<const R: RuleKind> MovePicker<R> {
-    pub fn init_new(
-        tt_move: MaybePos,
-        killer_moves: [MaybePos; thread_data::KILLER_MOVE_SLOTS],
-        threat_kind: Option<ThreatComplexKind>,
-    ) -> Self {
+    pub fn init_new(tt_move: MaybePos, threat_kind: Option<ThreatComplexKind>) -> Self {
         Self {
             threat_kind,
             stage: MoveStage::TT,
             moves_buffer: MoveList::empty(),
             tt_move,
-            killer_moves,
-            occupied_moves: Bitfield::empty(),
             skip_lp_quiets: false,
             use_policy: false,
         }
@@ -84,13 +74,11 @@ impl<const R: RuleKind> MovePicker<R> {
         loop {
             match self.stage {
                 MoveStage::TT => {
-                    self.stage = MoveStage::Killer;
+                    self.stage = MoveStage::Generate;
 
                     if let Some(tt_move) = self.tt_move.ok()
                         && self.is_forced_legal(state, tt_move)
                     {
-                        self.occupied_moves.set(tt_move);
-
                         return Some(MainMoveEntry {
                             pos: tt_move,
                             score: move_generator::TT_MOVE_SCORE,
@@ -98,32 +86,6 @@ impl<const R: RuleKind> MovePicker<R> {
                             history_score: None,
                             ordering_bonus: 0,
                         });
-                    }
-                }
-                MoveStage::Killer => {
-                    loop {
-                        let Some(killer_move) = self.killer_moves[0].ok() else {
-                            self.stage = MoveStage::Generate;
-
-                            break;
-                        };
-
-                        self.killer_moves[0] = self.killer_moves[1];
-                        self.killer_moves[1] = MaybePos::NONE;
-
-                        if self.occupied_moves.is_cold(killer_move)
-                            && self.is_forced_legal(state, killer_move)
-                        {
-                            self.occupied_moves.set(killer_move);
-
-                            return Some(MainMoveEntry {
-                                pos: killer_move,
-                                score: move_generator::KILLER_MOVE_SCORE,
-                                lp_quiet: false,
-                                history_score: None,
-                                ordering_bonus: 0,
-                            });
-                        }
                     }
                 }
                 MoveStage::Generate => {
@@ -146,21 +108,11 @@ impl<const R: RuleKind> MovePicker<R> {
                     self.stage = MoveStage::Moves;
                 }
                 MoveStage::Moves => {
-                    while let Some(entry) = self.moves_buffer.consume_best() {
-                        if self.skip_lp_quiets && entry.lp_quiet {
-                            continue;
-                        }
+                    let entry = self.moves_buffer.consume_best()?;
 
-                        if self.occupied_moves.is_hot(entry.pos) {
-                            continue;
-                        }
-
-                        self.occupied_moves.set(entry.pos);
-
+                    if self.tt_move != entry.pos.into() {
                         return Some(entry);
                     }
-
-                    return None;
                 }
             }
         }
