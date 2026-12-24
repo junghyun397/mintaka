@@ -1,4 +1,4 @@
-import type { Color, HashKey, History, MaybePos } from "../../rusty_renju_wasm"
+import type { Color, HashKey, History, MaybePos } from "../../../rusty_renju_wasm/pkg"
 
 export type HistoryEntry = {
     hashKey: HashKey,

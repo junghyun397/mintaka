@@ -35,7 +35,7 @@ group "default" {
 
 target "base" {
   context    = "."
-  dockerfile = "release.Dockerfile"
+  dockerfile = "build/release.Dockerfile"
   output     = ["type=local,dest=artifacts/release"]
 }
 

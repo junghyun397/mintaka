@@ -1,10 +1,10 @@
 /*
-Converted from the Java AWT version with the help of a coding agent.
+Converted from the Java AWT version with LLM.
 Original source = https://github.com/junghyun397/GomokuBot/blob/fbfc977210fbe238ecdd9e1b172d88203951b00c/core/src/main/kotlin/core/interact/message/graphics/ImageBoardRenderer.kt
 */
 
-use crate::text::raster_text;
-use crate::{HistoryRender, RenderPayloads};
+use super::text::raster_text;
+use super::{HistoryRender, RenderPayloads};
 use fontdue::Font;
 use rusty_renju::board_io::AnyBoard;
 use rusty_renju::board_iter::BoardExportItem;
@@ -117,7 +117,7 @@ fn resources() -> &'static Resources {
 impl Resources {
     fn new() -> Self {
         let font = Font::from_bytes(
-            include_bytes!("../assets/BitstreamCharter.otf") as &[u8],
+            include_bytes!("../../assets/BitstreamCharter.otf") as &[u8],
             fontdue::FontSettings::default(),
         ).unwrap();
 

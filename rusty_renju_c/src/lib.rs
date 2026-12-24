@@ -1,3 +1,6 @@
+#[cfg(feature = "image")]
+pub mod image;
+
 use rusty_renju::utils::empty::Empty;
 use rusty_renju::{dispatch_any_board, repeat};
 use std::ffi::{CStr, CString};

@@ -1,0 +1,7 @@
+[target.wasm32-unknown-unknown]
+rustflags = [
+    "-C", "target-feature=+bulk-memory,+simd128",
+]
+
+[unstable]
+build-std = ["std", "panic_abort"]

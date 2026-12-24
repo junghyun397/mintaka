@@ -59,5 +59,8 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-cargo-
 
-    - name: Run tests
+    - name: Run tests neural eval
+      run: cargo test --verbose --features neural-eval-renju
+
+    - name: Run tests heuristic eval
       run: cargo test --verbose

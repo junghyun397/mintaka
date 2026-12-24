@@ -11,8 +11,6 @@
     "skipLibCheck": true
   },
   "include": [
-    "src",
-    "../mintaka_wasm/**/*.ts",
-    "../rusty_renju_wasm/**/*.ts"
+    "src"
   ]
 }

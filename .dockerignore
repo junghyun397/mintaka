@@ -2,12 +2,13 @@
 
 !Cargo.toml
 !*/Cargo.toml
+!*_wasm/.cargo/config.toml
 !Cargo.lock
 !rust-toolchain.toml
 !*/src/**
 
 !mintaka/models/*.model.pack
-!rusty_renju_image/assets/**
+!rusty_renju_c/assets/**
 !rusty_renju_wasm/*types_ts
 
 !package.json

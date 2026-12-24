@@ -274,7 +274,7 @@ impl<const R: RuleKind> Board<R> {
     pub fn build_history(&self) -> History {
         let mut stones = ColorContainer::new(vec![], vec![]);
 
-        for pos in (1 .. pos::CENTER_ROW_COL).rev()
+        for pos in (1 ..= pos::CENTER_ROW_COL).rev()
             .flat_map(|distance_from_center| {
                 let begin_idx = pos::CENTER_ROW_COL - distance_from_center;
                 let end_idx = pos::CENTER_ROW_COL + distance_from_center;
@@ -319,7 +319,7 @@ impl<const R: RuleKind> Board<R> {
             };
 
         while let Some(pos) = stones[exceed_color].pop() {
-            history.pass();
+            history.pass_mut();
             history.set_mut(pos);
         }
 

@@ -5,7 +5,13 @@ edition = "2024"
 
 [lib]
 name = "rusty_renju_c"
-crate-type = ["cdylib"]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 rusty_renju = { path = "../rusty_renju" }
+tiny-skia = { version = "0.12", optional = true }
+webp = { version = "0.3", optional = true }
+fontdue = { version = "0.9", optional = true }
+
+[features]
+image = ["dep:tiny-skia", "dep:webp", "dep:fontdue"]

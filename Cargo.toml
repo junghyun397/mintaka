@@ -3,7 +3,6 @@ members = [
     "rusty_renju",
     "rusty_renju_c",
     "rusty_renju_wasm",
-    "rusty_renju_image",
     "mintaka",
     "mintaka_trainer",
     "mintaka_wasm",

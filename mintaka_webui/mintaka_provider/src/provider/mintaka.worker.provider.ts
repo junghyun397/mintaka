@@ -1,4 +1,4 @@
-import type {Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../../rusty_renju_wasm"
+import type {Command, CommandResult, Config, GameState, HashKey, SearchObjective, Timer } from "../../../../rusty_renju_wasm/pkg"
 import { timeValue } from "../mintaka"
 import { Mutex } from "../utils/mutex"
 import type {MintakaLaunchResponse, MintakaProvider, MintakaProviderResponse, MintakaProviderRuntimeCommand } from "./mintaka.provider"

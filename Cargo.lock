@@ -1866,13 +1866,6 @@ dependencies = [
 name = "rusty_renju_c"
 version = "1.0.0"
 dependencies = [
- "rusty_renju",
-]
-
-[[package]]
-name = "rusty_renju_image"
-version = "0.9.0"
-dependencies = [
  "fontdue",
  "rusty_renju",
  "tiny-skia",

@@ -5,6 +5,3 @@
 
 /app/.vite_dev.log
 /app/.vite_pid
-
-/mintaka_wasm/
-/rusty_renju_wasm/

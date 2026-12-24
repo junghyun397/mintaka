@@ -1,9 +1,9 @@
-import type { Board, BoardDescribe, History, Pos, Score } from "../../rusty_renju_wasm"
-import init, { BoardWorker, calculateWinRate as calculateWasmWinRate, defaultBoard, rustyRenjuVersion } from "../../rusty_renju_wasm"
+import type { Board, BoardDescribe, History, Pos, Score } from "../../../rusty_renju_wasm/pkg"
+import init, { BoardWorker, calculateWinRate as calculateWasmWinRate, defaultBoard, rustyRenjuVersion } from "../../../rusty_renju_wasm/pkg"
 import { EmptyHistoryTree, type HistoryEntry, HistoryTree } from "./HistoryTree"
 import { assertNever } from "./utils/never"
 
-export type * from "../../rusty_renju_wasm"
+export type * from "../../../rusty_renju_wasm/pkg"
 
 export type HistorySource =
     | { type: "history", content: History }

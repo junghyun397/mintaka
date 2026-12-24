@@ -1,7 +1,7 @@
 import type {
     BestMove, Command, CommandResult, Config, CreateSessionRequest, CreateSessionResponse, GameState, HashKey,
     Health, LaunchSessionRequest, Response as MintakaResponse, SearchObjective, Timer,
-} from "../../../rusty_renju_wasm"
+} from "../../../../rusty_renju_wasm/pkg"
 import { SERVER_PROTOCOL } from "../config"
 import type { Configs } from "../mintaka"
 import type {

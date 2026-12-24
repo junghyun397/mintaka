@@ -1,4 +1,4 @@
-import type { BestMove, Config, Duration, Response, Timer, TimeUnit, TimeValue } from "../../rusty_renju_wasm"
+import type { BestMove, Config, Duration, Response, Timer, TimeUnit, TimeValue } from "../../../rusty_renju_wasm/pkg"
 
 export type StatusResponseBody = Extract<Response, { type: "Status" }>["content"]
 

@@ -1,6 +1,6 @@
 import type {
     BestMove, Command, CommandResult, Config, HashKey, Response, SearchObjective, Timer,
-} from "../../../rusty_renju_wasm"
+} from "../../../../rusty_renju_wasm/pkg"
 
 export type MintakaProviderType = "server" | "worker"
 

@@ -1,4 +1,4 @@
-import type { BestMove, CommandResult, ComputingResource, HashKey } from "../../rusty_renju_wasm"
+import type { BestMove, CommandResult, ComputingResource, HashKey } from "../../../rusty_renju_wasm/pkg"
 import type { HistoryTree } from "./HistoryTree"
 import type { StatusResponseBody } from "./mintaka"
 

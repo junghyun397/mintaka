@@ -5,19 +5,19 @@
 mintaka is a high-performance Renju engine that exploits the fundamental structure of Renju.
 Powered by [rusty-renju](/rusty_renju), which provides strict rule analysis even in highly complex positions, mintaka integrates a modern PVS-based search core with a tiny value-policy neural evaluator to achieve both strength and speed.
 
-Compatibility with various Gomoku GUIs is provided through the Piskvork protocol, and [mintaka’s own GTP-like text protocol](/docs/mintaka-text-protocol.md) is also supported. Accelerated using [Portable SIMD](https://doc.rust-lang.org/std/simd/index.html), mintaka runs especially fast on modern hardware with support for AMD64 BMI2 and AVX-VNNI or AArch64 dotprod. 
+Compatibility with various Gomoku GUIs is provided through the Piskvork protocol, and [mintaka’s own GTP-like text protocol](/mintaka_interface/mintaka-text-protocol.md) is also supported. Accelerated using [Portable SIMD](https://doc.rust-lang.org/std/simd/index.html), mintaka runs especially fast on modern hardware with support for AMD64 BMI2 and AVX-VNNI or AArch64 dotprod. 
 
 ### Getting Started
 
 [mintaka_webui](/mintaka_webui) with [mintaka_server](/mintaka_server)
 ```shell
-docker compose up --build
+docker compose -f build/compose.yml up
 # http://localhost:8085
 ```
 
 or
 
-[mintaka text protocol](/docs/mintaka-text-protocol.md)
+[mintaka text protocol](/mintaka_interface/mintaka-text-protocol.md)
 ```shell
 cargo run --release -p mintaka_interface --bin mintaka_text_protocol_renju --features neural-eval-renju
 # time turn 1000

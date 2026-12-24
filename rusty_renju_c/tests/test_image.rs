@@ -1,11 +1,11 @@
-#[cfg(test)]
+#[cfg(feature = "image")]
 mod test_image {
     use rusty_renju::board::Board;
     use rusty_renju::board_io::AnyBoard;
     use rusty_renju::history::History;
     use rusty_renju::notation::pos::pos_unchecked;
     use rusty_renju::utils::empty::Empty;
-    use rusty_renju_image::{rusty_renju_image_format_png, rusty_renju_image_render, rusty_renju_image_renderer_sequence};
+    use rusty_renju_c::image::{rusty_renju_image_format_png, rusty_renju_image_render, rusty_renju_image_renderer_sequence};
 
     #[test]
     fn default_image() {
@@ -20,7 +20,7 @@ mod test_image {
         let png = rusty_renju_image_render(
             rusty_renju_image_format_png(), 1.0,
             rusty_renju_image_renderer_sequence(), true,
-            Box::into_raw(Box::new(board)),
+            &board,
             std::ptr::null(), 0,
             std::ptr::null(), 0,
             std::ptr::null(), 0,
