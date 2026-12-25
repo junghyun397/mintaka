@@ -60,11 +60,8 @@ def main():
     lower = math.log(config.args.beta) - math.log1p(-config.args.alpha)
     upper = math.log1p(-config.args.beta) - math.log(config.args.alpha)
 
-    pentanomial = [0, 0, 0, 0, 0]
+    results = arena.GameResults()
 
-    results = arena.game_results([])
-
-    completed_openings = 0
     decision = "inconclusive"
     stats = {}
 
@@ -77,23 +74,17 @@ def main():
 
     with worker_manager.WorkerManager(config) as workers:
         for pair in workers.results(openings):
-            pair_results = arena.game_results(pair.snapshots.values())
-            pair_score = arena.pentanomial_score[arena.player_wdl(pair_results)]
-
-            bucket = int(pair_score * 2)
-            pentanomial = [count + (idx == bucket) for idx, count in enumerate(pentanomial)]
-            llr = calculate_llr(pentanomial, config.args.elo0, config.args.elo1)
-
-            for player_or_color in results:
-                results[player_or_color] += pair_results[player_or_color]
-            completed_openings += 1
+            results.add_pair(pair)
+            llr = calculate_llr(results.pentanomial, config.args.elo0, config.args.elo1)
 
             stats = {
-                **arena.pair_stats(results, pentanomial),
+                **results.progress_stats(),
                 "llr": f"{llr:.3f}",
             }
 
-            log.info(f"Pair Finished [{completed_openings}/{config.args.max_openings}]", stats)
+            log.info(f"Pair Finished [{results.pair_count}/{config.args.max_openings}]", stats)
+            if config.args.jsonl_path is not None:
+                log.jsonl(config.args.jsonl_path, pair.to_json())
 
             if llr <= lower:
                 decision = "rejected"
@@ -104,7 +95,7 @@ def main():
 
     log.result({
         "decision": decision,
-        "completed_openings": completed_openings,
+        "completed_openings": results.pair_count,
         "max_openings": config.args.max_openings,
         "elo": f"({config.args.elo0:g}, {config.args.elo1:g})",
         "bounds": bounds,

@@ -107,8 +107,8 @@ resource "google_compute_instance" "arena" {
     mkdir -p /opt/mintaka
     timeout 600 sh -c 'until test -f /tmp/arena.tar; do sleep 2; done'
     tar -xf /tmp/arena.tar -C /opt/mintaka
-    cd /opt/mintaka
-    nohup python3 -m mintaka_arena.arena_worker >/dev/null 2>&1 &
+    systemd-run --unit=mintaka-arena --working-directory=/opt/mintaka \
+      /usr/bin/python3 -m mintaka_arena.arena_worker --bin-lib /opt/mintaka
   SCRIPT
 
   provisioner "local-exec" {

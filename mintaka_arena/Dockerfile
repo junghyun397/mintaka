@@ -16,4 +16,5 @@ RUN cargo build --locked --release -p rusty_renju_c \
 
 COPY --from=git_metadata / .git/
 
-ENTRYPOINT ["bash", "/app/mintaka/mintaka_arena/docker.sh"]
+STOPSIGNAL SIGINT
+ENTRYPOINT ["python3", "-m", "mintaka_arena.arena_worker"]

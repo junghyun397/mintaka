@@ -28,14 +28,12 @@ def build_lock():
 
 
 def add_build_arguments(parser: argparse.ArgumentParser):
-    parser.add_argument(
-        "--rule", choices=[rule.name.title() for rule in RuleKind],
-        default=RuleKind.RENJU.name.title(),
-    )
+    parser.add_argument("--rule", choices=[rule.name.title() for rule in RuleKind], default=RuleKind.RENJU.name.title())
+    parser.add_argument("--bin-lib", default=".")
 
     for player in arena.Player:
         ref_group = parser.add_mutually_exclusive_group()
-        ref_group.add_argument(f"--{player}-path", type=str, help="exact engine binary path")
+        ref_group.add_argument(f"--{player}-path", help="engine binary path relative to --bin-lib")
         ref_group.add_argument(f"--{player}-ref", type=str, help="REMOTE/BRANCH[@COMMIT] (default: origin/master)")
 
         parser.add_argument(f"--{player}-patch", type=str, help="exact patch file path")
@@ -101,7 +99,7 @@ class Source:
     @classmethod
     def from_json(cls, data):
         patch = base64.b64decode(data["patch"]) if data["patch"] else None
-        return cls(data["ref"], data["commit"], patch, tuple(data.get("features", [])))
+        return cls(data["ref"], data["commit"], patch, tuple(data["features"]))
 
 
 @build_lock()
@@ -166,11 +164,10 @@ def build_binary(source: Source, rule: RuleKind) -> Path:
     return cached
 
 
-def build_config(sources: dict[arena.Player, Source | str], settings: dict) -> arena.Config:
-    rule = RuleKind[settings["rule"].upper()]
-    paths = {
-        f"{player}_path": str(build_binary(source, rule)) if isinstance(source, Source) else source
+def prepare_engines(sources: dict[arena.Player, Source | str], rule: str, bin_lib: str) -> dict[str, str]:
+    rule_kind = RuleKind[rule.upper()]
+    root = Path(bin_lib).resolve()
+    return {
+        f"{player}_path": str(build_binary(source, rule_kind) if isinstance(source, Source) else root / source)
         for player, source in sources.items()
     }
-
-    return arena.Config(argparse.Namespace(**settings, **paths))

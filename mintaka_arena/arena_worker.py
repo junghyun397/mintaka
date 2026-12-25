@@ -1,182 +1,144 @@
 import argparse
+import hashlib
 import json
 import os
-import secrets
+import select
+import sys
 import threading
-import time
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from enum import Enum, auto
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from queue import Queue
 
 from rusty_renju_c import log
 
 from . import arena
 from . import binary_manager
-from . import worker_manager
 
 
-class RunState(Enum):
-    PREPARING = auto()
-    STOPPING = auto()
+@dataclass(eq=False)
+class Task:
+    size: int
+    ready: threading.Event = field(default_factory=threading.Event)
+    cpus: list[int] = field(default_factory=list)
 
 
 @dataclass
-class Run:
-    key: str
-    workers: int = 0
-    config: arena.Config | None = None
-    affinity_queue: Queue | None = None
-    state: RunState | None = None
+class TaskQueue:
+    weight: int
+    pending: deque[Task] = field(default_factory=deque)
     active: int = 0
-    idle_since: float | None = field(default_factory=time.monotonic)
+    last_served: int = 0
+
+    def score(self):
+        return self.active / self.weight, self.last_served
+
+
+class Scheduler:
+    def __init__(self, capacity: int, affinity_pool: list[int] | None):
+        self.capacity = capacity
+        self.available = capacity
+        self.cpus = deque(affinity_pool or [])
+        self.queues = {priority: TaskQueue(priority.value) for priority in arena.Priority}
+        self.sequence = 0
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def dispatch(self):
+        while self.available and not self.closed:
+            waiting = (queue for queue in self.queues.values() if queue.pending)
+            queue = min(waiting, key=TaskQueue.score, default=None)
+            if queue is None or queue.pending[0].size > self.available:
+                return
+
+            task = queue.pending.popleft()
+            if self.cpus:
+                task.cpus = [self.cpus.popleft() for _ in range(task.size)]
+
+            self.sequence += 1
+            queue.last_served = self.sequence
+            queue.active += task.size
+            self.available -= task.size
+            task.ready.set()
+
+    @contextmanager
+    def submit(self, priority: arena.Priority, size: int):
+        queue = self.queues[priority]
+        task = Task(size)
+
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("worker is shutting down")
+            queue.pending.append(task)
+            self.dispatch()
+
+        try:
+            yield task
+        finally:
+            with self.lock:
+                if task in queue.pending:
+                    queue.pending.remove(task)
+                else:
+                    queue.active -= size
+                    self.available += size
+                    self.cpus.extend(task.cpus)
+                self.dispatch()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for queue in self.queues.values():
+                for task in queue.pending:
+                    task.ready.set()
 
 
 class ArenaWorker(ThreadingHTTPServer):
     daemon_threads = False
+    request_queue_size = 128
 
-    def __init__(self, address, max_workers, affinity_pool=None):
-        self.max_workers = max_workers
-        self.affinity_pool = affinity_pool
-        self.lock = threading.Condition()
-        self.run = None
-        self.closing = False
+    def __init__(self, address, max_workers, affinity_pool=None, bin_lib="."):
+        self.bin_lib = bin_lib
+        self.engines: dict[str, str] = {}
+        self.pin_workers = affinity_pool is not None
+        if sys.platform == "linux":
+            if affinity_pool is None:
+                affinity_pool = sorted(os.sched_getaffinity(0))
+            max_workers = min(max_workers, len(affinity_pool))
+        else:
+            affinity_pool = None
+
+        self.scheduler = Scheduler(max_workers, affinity_pool)
         super().__init__(address, ArenaWorkerHandler)
 
     def server_close(self):
-        with self.lock:
-            self.closing = True
-            self.lock.notify_all()
+        self.scheduler.close()
         super().server_close()
 
-    def service_actions(self):
-        with self.lock:
-            run = self.run
-            if run is None or run.active or run.idle_since is None:
-                return
-            if time.monotonic() - run.idle_since >= 5:
-                self.stop({"key": run.key})
+    def prepare(self, data):
+        sources = {
+            arena.Player[name.upper()]: binary_manager.Source.from_json(source) if isinstance(source, dict) else source
+            for name, source in data["sources"].items()
+        }
+        paths = binary_manager.prepare_engines(sources, data["rule"], self.bin_lib)
+        engines = {}
+        for name, path in paths.items():
+            key = hashlib.sha256(path.encode()).hexdigest()
+            self.engines[key] = path
+            engines[name] = key
+        return engines
 
-    def status(self):
-        return self.max_workers
-
-    def acquire(self, data):
-        with self.lock:
-            while self.run is not None:
-                if not data.get("preempt", False):
-                    raise worker_manager.HTTPError(409, "worker is busy")
-                self.stop({"key": self.run.key})
-            self.run = Run(secrets.token_hex(16))
-            return {"key": self.run.key}
-
-    def reserve(self, _):
-        with self.lock:
-            self.lock.wait_for(lambda: self.run is None or self.closing)
-            if self.closing:
-                raise worker_manager.HTTPError(503, "worker is shutting down")
-            return self.max_workers
-
-    def start(self, data):
-        with self.lock:
-            run = self.owned_run(data["key"])
-            if run.state is not None or run.config is not None:
-                raise worker_manager.HTTPError(409, "run cannot be started")
-
-            workers = data["workers"]
-            if not isinstance(workers, int) or not 0 < workers <= self.max_workers:
-                raise worker_manager.HTTPError(400, f"workers must be between 1 and {self.max_workers}")
-
-            run.workers = workers
-            run.state = RunState.PREPARING
-            run.active += 1
-
-        try:
-            log.info(f"Arena Worker [{run.key}]", {"status": "preparing", "workers": workers})
-
-            sources = {
-                arena.Player[name.upper()]: binary_manager.Source.from_json(source) if isinstance(source, dict) else source
-                for name, source in data["sources"].items()
-            }
-
-            run.config = binary_manager.build_config(sources, data["settings"])
-            run.affinity_queue = arena.create_affinity_queue(run.config, workers, self.affinity_pool)
-        except BaseException:
-            with self.lock:
-                run.state = RunState.STOPPING
-            raise
-        finally:
-            with self.lock:
-                run.active -= 1
-                if run.state is RunState.PREPARING:
-                    run.state = None
-                run.idle_since = time.monotonic() if run.state is RunState.STOPPING else None
-                self.lock.notify_all()
-
-        with self.lock:
-            self.owned_run(run.key)
-            if run.state is RunState.STOPPING:
-                raise worker_manager.HTTPError(410, "run is stopping")
-
-        log.info(f"Arena Worker [{run.key}]", {"status": "started", "workers": workers})
-        return {"workers": workers}
-
-    def owned_run(self, key):
-        if self.run is None or self.run.key != key:
-            raise worker_manager.HTTPError(410, "run does not own this worker")
-        return self.run
-
-    def play(self, data):
-        opening = arena.Opening.from_json(data["opening"])
-
-        with self.lock:
-            run = self.owned_run(data["key"])
-
-            if run.state is RunState.STOPPING:
-                raise worker_manager.HTTPError(410, "run is stopping")
-            if run.config is None or run.state is not None:
-                raise worker_manager.HTTPError(409, "run is not accepting games")
-
-            if run.active >= run.workers:
-                raise worker_manager.HTTPError(409, "worker allocation exceeded")
-
-            run.active += 1
-
-        try:
-            log.info(f"Arena Play [{run.key}]", {"opening": opening.sequence})
-
-            pair = arena.play_pair(run.config, opening, run.affinity_queue)
-        except BaseException:
-            with self.lock:
-                run.state = RunState.STOPPING
-            raise
-        finally:
-            with self.lock:
-                run.active -= 1
-                run.idle_since = time.monotonic()
-                self.lock.notify_all()
-
-        log.info(f"Arena Plied [{run.key}]", {
-            "opening": opening.sequence,
-            "base": pair.snapshots[arena.Player.BASE].history,
-            "target": pair.snapshots[arena.Player.TARGET].history,
-        })
-
-        return pair.to_json()
-
-    def stop(self, data):
-        with self.lock:
-            run = self.owned_run(data["key"])
-            run.state = RunState.STOPPING
-            self.lock.wait_for(lambda: not run.active)
-            if self.run is run:
-                self.run = None
-                self.lock.notify_all()
-
-        log.info(f"Arena Worker [{run.key}]", {"status": "stopped"})
-        return {"stopped": True}
+    def config(self, data) -> arena.Config:
+        engines = data["engines"]
+        return arena.Config(argparse.Namespace(
+            base_path=self.engines[engines["base_path"]],
+            target_path=self.engines[engines["target_path"]],
+            **data["settings"],
+        ))
 
 
 class ArenaWorkerHandler(BaseHTTPRequestHandler):
+    server: ArenaWorker
+
     def log_message(self, format, *args):
         log.debug(f"Arena Worker [{self.address_string()}]", {"message": format % args})
 
@@ -185,52 +147,75 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
 
     def reply(self, status, data):
         body = json.dumps(data).encode()
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
-        self.dispatch({"/status": self.server.status})
+        if self.path == "/status":
+            self.reply(200, self.server.scheduler.capacity)
+        else:
+            self.send_error(404)
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-
-        self.dispatch(
-            {
-                "/acquire": self.server.acquire,
-                "/reserve": self.server.reserve,
-                "/start": self.server.start,
-                "/play": self.server.play,
-                "/stop": self.server.stop,
-            },
-            data,
-        )
-
-    def dispatch(self, handlers, *args):
-        if self.path not in handlers:
-            self.reply(404, {"error": "unknown endpoint"})
-            return
-
         try:
-            result = handlers[self.path](*args)
-        except worker_manager.HTTPError as error:
-            log.warning(f"Arena worker [{self.address_string()}]", {"path": self.path, "error": error})
-            self.reply(error.status, {"error": str(error)})
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/prepare":
+                self.reply(200, self.server.prepare(data))
+            elif self.path == "/play":
+                self.play(data)
+            else:
+                self.send_error(404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except Exception as error:
-            log.exception(f"Arena worker [{self.address_string()}]", {"path": self.path, "status": "failed"})
+            log.exception("Arena request failed", {"path": self.path})
             self.reply(500, {"error": str(error)})
-        else:
-            self.reply(200, result)
+
+    def wait_for_slot(self, task: Task, timeout: float | None) -> bool:
+        interval = min(1, timeout / 2) if timeout else 1
+        while True:
+            ready = task.ready.wait(interval)
+            if self.server.scheduler.closed or select.select([self.connection], [], [], 0)[0]:
+                return False
+
+            if ready:
+                self.wfile.write(b'{"status":"playing"}\n')
+                return True
+            self.wfile.write(b'{"status":"queued"}\n')
+
+    def play(self, data):
+        config = self.server.config(data)
+        opening = arena.Opening.from_json(data["opening"])
+        priority = arena.Priority.parse(data["priority"])
+        size = config.args.affinity or 1
+
+        with self.server.scheduler.submit(priority, size) as task:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+
+            if not self.wait_for_slot(task, data["timeout"]):
+                return
+
+            cpus = task.cpus if self.server.pin_workers or config.args.affinity else None
+            log.info("Arena play", {"priority": priority, "opening": opening.sequence})
+            try:
+                pair = arena.play_pair(config, opening, cpus)
+                result = pair.to_json()
+            except Exception as error:
+                log.exception("Arena play failed", {"opening": opening.sequence})
+                result = {"error": str(error)}
+
+        self.wfile.write(json.dumps(result).encode() + b"\n")
 
 
 def main():
     parser = argparse.ArgumentParser()
 
+    parser.add_argument("--bin-lib", default=".")
     parser.add_argument("--address", type=str, default="0.0.0.0")
 
     group = parser.add_mutually_exclusive_group()
@@ -247,17 +232,14 @@ def main():
         else len(args.affinity_pool) if args.affinity_pool is not None \
         else (os.cpu_count() or 1)
 
-    with ArenaWorker((args.address, args.port), max_workers, args.affinity_pool) as worker:
-        log.info("Arena worker", {"address": args.address, "port": args.port, "max-workers": max_workers})
+    with ArenaWorker((args.address, args.port), max_workers, args.affinity_pool, args.bin_lib) as worker:
+        log.info("Arena worker", {"address": args.address, "port": args.port, "max-workers": worker.scheduler.capacity})
         try:
             worker.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             log.info("Arena worker", {"status": "shutting down"})
-            with worker.lock:
-                if worker.run is not None:
-                    worker.run.state = RunState.STOPPING
 
 
 if __name__ == "__main__":

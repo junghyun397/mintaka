@@ -11,7 +11,7 @@ use mintaka_interface::message::{ConfigCommand, Message, MessageCommand, Message
 use rusty_renju::board::Board;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
-use rusty_renju::notation::pos::Pos;
+use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
 use rusty_renju::utils::empty::Empty;
@@ -142,10 +142,13 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
                     aborted.clone(),
                 );
 
+                let best_pos = best_move.best_move.ok()
+                    .unwrap_or_else(|| alternative_resign_move(&game_agent.state().board));
+
                 if apply {
                     let result = game_agent.command(Command::Play {
                         hash: game_agent.state().board.hash_key,
-                        pos: best_move.best_move,
+                        pos: best_pos.into(),
                         draw_condition: config.draw_condition,
                     });
 
@@ -160,11 +163,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
                     }
                 }
 
-                let best_move = best_move.best_move.ok()
-                    .or_else(|| alternative_forbidden_move(&game_agent.state().board))
-                    .unwrap_or_else(|| pos::CENTER);
-
-                stdio_out(Ok(PiskvorkResponse::Pos(best_move)));
+                stdio_out(Ok(PiskvorkResponse::Pos(best_pos)));
             }
             Message::Config(ConfigCommand::TotalTime(total)) => {
                 timer.total_remaining = total.map(|total| TimeValue::from_input_in_1k_or_ms(total, TimeUnit::Clock));
@@ -502,16 +501,27 @@ fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
         .and_then(|token| token.parse::<u64>().map_err(|_| "time parsing failed."))
 }
 
-fn alternative_forbidden_move<const R: RuleKind>(board: &Board<R>) -> Option<Pos> {
-    if R != RuleKind::Renju || board.player != Color::Black {
-        return None;
+fn alternative_resign_move<const R: RuleKind>(board: &Board<R>) -> Pos {
+    match (R, board.player) {
+        (RuleKind::Renju, Color::Black) => {
+            board.patterns.forbidden_field.iter_hot_pos()
+                .find(|&pos|
+                    board.patterns.five_pos[Color::White].contains(&pos.into())
+                ).or_else(||
+                    board.patterns.five_pos[Color::White].into_iter().find_map(MaybePos::ok)
+                ).or_else(||
+                    board.hot_field.first_pos()
+                ).unwrap_or(pos::CENTER)
+        }
+        (_, color) => {
+            board.patterns.five_pos[color].map(MaybePos::ok).into_iter().flatten().next()
+                .or_else(||
+                    board.hot_field.first_pos()
+                )
+                .unwrap_or(pos::CENTER)
+        }
     }
 
-    board.patterns.forbidden_field.iter_hot_pos().find(|pos|
-        board.patterns.five_pos[Color::White].contains(&((*pos).into()))
-    ).or_else(||
-        board.patterns.five_pos[Color::White].iter().find_map(|pos| pos.ok())
-    )
 }
 
 struct Presets;

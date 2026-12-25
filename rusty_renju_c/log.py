@@ -1,6 +1,8 @@
+import json
 import logging
 import time
 from functools import partial
+from pathlib import Path
 
 
 class UTCFormatter(logging.Formatter):
@@ -42,3 +44,9 @@ exception = partial(error, exc_info=True)
 
 def result(data: dict):
     print(", ".join(_fields(data)), flush=True)
+
+
+def jsonl(path: str, data: dict):
+    output = Path(path)
+    with output.open("a", encoding="utf-8") as stream:
+        print(json.dumps(data, ensure_ascii=False, allow_nan=False), file=stream)

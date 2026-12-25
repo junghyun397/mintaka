@@ -19,9 +19,11 @@ RUN cargo build --locked --release -p rusty_renju_c \
 
 COPY --from=git_metadata / .git/
 
-RUN python3 -B -m mintaka_arena.build --rule="$RULE" --base-ref="$BASE_REF" --target-ref="$TARGET_REF"
+RUN python3 -B -m mintaka_arena.build --rule="$RULE" \
+    --base-ref="$BASE_REF" --target-ref="$TARGET_REF" --manifest=engines.json
 
 FROM scratch
 COPY --from=builder /app/rusty_renju_c/*.py /app/rusty_renju_c/librusty_renju_c.so /rusty_renju_c/
 COPY --from=builder /app/mintaka_arena /mintaka_arena
 COPY --from=builder /app/artifacts/engines /artifacts/engines
+COPY --from=builder /app/engines.json /engines.json
