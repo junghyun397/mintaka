@@ -92,6 +92,18 @@ impl Slice {
     }
 
     #[inline(always)]
+    pub fn calculate_window<const WINDOW_SIZE: usize>(&self, color: Color, index: usize) -> (u32, u32) {
+        let padding = (WINDOW_SIZE - 1) / 2;
+        let mask = u32::MAX >> (32 - WINDOW_SIZE);
+
+        let stones = ((self.stones[color] as u32) << padding) >> index;
+        let blocks = u16::MAX << self.length | self.stones[!color];
+        let blocks = (((blocks as u32) << padding) | ((1 << padding) - 1)) >> index;
+
+        (stones & mask, blocks & mask)
+    }
+
+    #[inline(always)]
     pub fn has_potential_pattern<const C: Color>(&self) -> bool {
         let stones = self.stones[C];
         let blocks = self.blocks::<C>();
@@ -210,14 +222,7 @@ impl Slices {
         let slice = self.access_slice_unchecked(direction, pos);
         let slice_idx = slice.calculate_slice_idx(direction, pos);
 
-        let padding = (WINDOW_SIZE - 1) / 2;
-        let mask = u32::MAX >> (32 - WINDOW_SIZE);
-
-        let stones = ((slice.stones[color] as u32) << padding) >> slice_idx;
-        let blocks = u16::MAX << slice.length | slice.stones[!color];
-        let blocks = (((blocks as u32) << padding) | ((1 << padding) - 1)) >> slice_idx;
-
-        (stones & mask, blocks & mask)
+        slice.calculate_window::<WINDOW_SIZE>(color, slice_idx)
     }
 
     pub fn simulate_set_slices(&self, color: Color, pos: Pos) -> [u16; 4] {

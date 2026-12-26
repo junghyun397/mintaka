@@ -1,6 +1,7 @@
 use super::intrinsics::{self, ProjectionWeights};
 use super::model::{EMBEDDING_SIZE, WEIGHT_SCALE};
 use super::segment::{SEGMENT_SIZE, SegmentFeature};
+use crate::eval::pattern_encode::shade_potential_four;
 use rusty_renju::board::Board;
 use rusty_renju::const_for;
 use rusty_renju::notation::color::Color;
@@ -64,6 +65,12 @@ const PATTERN_INDEX: [u8; PATTERN_SIZE] = {
 
     const_for!(idx in 0, PatternKey::COUNT; {
         table[PATTERNS[idx] as usize] = idx as u8;
+    });
+
+    const_for!(unit in 0, PATTERN_SIZE; {
+        if table[unit] == u8::MAX {
+            table[unit] = table[shade_potential_four(unit as u8) as usize];
+        }
     });
 
     table

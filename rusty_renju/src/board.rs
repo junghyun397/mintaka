@@ -7,7 +7,7 @@ use crate::notation::rule::RuleKind;
 use crate::pattern::{CLOSED_FOUR_SINGLE, Patterns};
 use crate::pattern_index::PatternIndex;
 use crate::slice::{Slice, Slices};
-use crate::slice_pattern;
+use crate::{pattern, slice_pattern};
 use crate::utils::empty::Empty;
 use std::hash::{Hash, Hasher};
 #[cfg(feature = "typeshare")]
@@ -206,8 +206,8 @@ impl<const R: RuleKind> Board<R> {
     pub fn batch_set_each_color_mut(&mut self, stones: ColorContainer<Bitfield>, player: Color) {
         let mut hash_player = self.player;
 
-        for (color, bitfield) in stones.iter() {
-            for pos in bitfield.iter_hot_pos() {
+        for color in Color::ALL.into_iter() {
+            for pos in stones[color].iter_hot_pos() {
                 self.slices.set(color, pos);
                 self.add_stone(color, pos);
                 hash_player = !hash_player;
@@ -390,7 +390,9 @@ impl<const R: RuleKind> Board<R> {
     }
 
     fn validate_five(&mut self) {
-        for (color, [lo_five, hi_five]) in self.patterns.five_pos.clone().iter() {
+        for color in Color::ALL.into_iter() {
+            let [lo_five, hi_five] = self.patterns.five_pos[color];
+
             if hi_five.ok().is_none_or(|five|
                 !self.patterns.field[color][five.idx_usize()].has_five()
             ) {
@@ -554,15 +556,13 @@ impl<const R: RuleKind> Board<R> {
         let pos = context.parent_pos();
         let pattern = self.patterns.field[Color::Black][pos.idx_usize()];
 
-        for direction in pattern.iter_three_directions() {
-            if direction == direction_from || context.is_parent_direction(direction) {
-                continue;
-            }
-
-            self.update_four_overrides_each_direction(&mut overrides, direction, pos);
-        }
-
-        for direction in pattern.iter_potential_four_directions() {
+        for direction in pattern.iter_three_directions()
+            .filter(|&direction| !(
+                context.is_parent_direction(direction)
+                    || pattern.has_at::<{ pattern::POTENTIAL_FOUR }>(direction)
+            ))
+            .chain(pattern.iter_potential_four_directions())
+        {
             if direction == direction_from {
                 continue;
             }
@@ -596,21 +596,6 @@ impl<const R: RuleKind> Board<R> {
         overrides.bitfield.set(next_pos);
 
         overrides
-    }
-
-    fn update_four_overrides_each_direction(&self, overrides: &mut SetOverrides, direction: Direction, pos: Pos) {
-        match self.slices.calculate_window::<5>(Color::Black, direction, pos).0 {
-            /* .VOO.  */ 0b11000 => overrides.set_with_directional_offsets(pos, direction, [-1, 3]),
-            /* .OOV.  */ 0b00011 => overrides.set_with_directional_offsets(pos, direction, [-3, 1]),
-            /* .V.OO. */ 0b10000 => overrides.set_with_directional_offsets(pos, direction, [-1, 1, 3]),
-            /* .OO.V. */ 0b00001 => overrides.set_with_directional_offsets(pos, direction, [-3, -1, 1]),
-            /* .VO.O. */ 0b01000 => overrides.set_with_directional_offsets(pos, direction, [-1, 2, 4]),
-            /* .OVO.  */ 0b01010 => overrides.set_with_directional_offsets(pos, direction, [-2, 2]),
-            /* .O.OV. */ 0b00010 => overrides.set_with_directional_offsets(pos, direction, [-4, -2, 1]),
-            /* .OV.O. */ 0b10010 => overrides.set_with_directional_offsets(pos, direction, [-2, 1, 3]),
-            /* .O.VO. */ 0b01001 => overrides.set_with_directional_offsets(pos, direction, [-3, -1, 2]),
-            _ => unreachable!()
-        }
     }
 
     pub fn closed_four_response(&self, color: Color, pos: Pos, direction: Direction) -> Option<Pos> {

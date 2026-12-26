@@ -55,12 +55,6 @@ impl<T> DirectionContainer<T> {
             f(Direction::Descending, descending)
         ])
     }
-
-    pub fn iter(&self) -> impl Iterator<Item = (Direction, &T)> {
-        Direction::ALL
-            .map(|direction| (direction, &self[direction]))
-            .into_iter()
-    }
 }
 
 impl<T: Copy> DirectionContainer<T> {

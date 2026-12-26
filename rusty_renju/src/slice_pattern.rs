@@ -1,7 +1,7 @@
 use crate::notation::color::Color;
 use crate::notation::rule::RuleKind;
 use crate::slice::Slice;
-use crate::slice_pattern::ExtendedMatch::{Left, Right};
+use crate::slice_pattern::ExtendedMatch::{Any, NotSingleSelfStone, NotSelfStone, SelfStone};
 use crate::{assert_struct_sizes, const_for, pattern};
 use std::simd::Simd;
 use std::simd::cmp::SimdPartialEq;
@@ -68,14 +68,6 @@ fn lookup_patterns<const R: RuleKind, const C: Color>(
     key: usize,
     stones: usize,
 ) {
-    #[cold]
-    fn extended_match_for_color(direction: ExtendedMatch, stones: usize, shift: usize) -> bool {
-        match direction {
-            Left => stones & (0b1 << shift.saturating_sub(1)) == 0,
-            Right => stones & (0b1 << (shift + 8)) == 0
-        }
-    }
-
     let patch_pointer = match (R, C) {
         (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) => SLICE_PATTERN_LUT.vector.black[key],
         (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) => SLICE_PATTERN_LUT.vector.white[key],
@@ -102,10 +94,14 @@ fn lookup_patterns<const R: RuleKind, const C: Color>(
             );
         }
 
-        if slice_patch_data.extended_match.is_some_and(|extended_match|
-            extended_match_for_color(extended_match, stones, shift)
-        ) {
-            acc.patterns |= shift_and_fit_u128(slice_patch_data.extended_mask, lane_shift);
+        if slice_patch_data.extended_match != 0 {
+            let left = ((stones << 2) >> shift) & 0b11; //  0  0 L1 L2 | 0 0 1 1
+            let right = (stones >> (shift + 8)) & 0b11; //  0  0 R2 R1 | 0 0 1 1
+            let position = left | (right << 2);         // R2 R1 L1 L2 | 1 1 1 1
+
+            if (slice_patch_data.extended_match & (0b1 << position)) != 0 {
+                acc.patterns |= shift_and_fit_u128(slice_patch_data.extended_mask, lane_shift);
+            }
         }
     }
 }
@@ -205,19 +201,35 @@ struct VectorMatchLut {
     white: [u8; VECTOR_MATCH_LUT_SIZE],
 }
 
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone)]
 enum ExtendedMatch {
-    Left,
-    Right
+    Any,
+    SelfStone,
+    NotSelfStone,
+    NotSingleSelfStone,
 }
 
 impl ExtendedMatch {
-    const fn reverse(&self) -> Self {
+    const fn matches(self, first: bool, second: bool) -> bool {
         match self {
-            Right => Left,
-            Left => Right
+            Any => true,
+            SelfStone => first,
+            NotSelfStone => !first,
+            NotSingleSelfStone => !first || second,
         }
     }
+}
+
+const fn extended_match(left: ExtendedMatch, right: ExtendedMatch) -> u16 {
+    let mut matches = 0;
+    const_for!(context in 0, 16; {
+        if left.matches(context & 0b0010 != 0, context & 0b0001 != 0)
+            && right.matches(context & 0b0100 != 0, context & 0b1000 != 0)
+        {
+            matches |= 1 << context;
+        }
+    });
+    matches
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -226,7 +238,7 @@ struct SlicePatchData {
     patch_mask: u64,
     closed_four_mask: u64,
     extended_mask: u64,
-    extended_match: Option<ExtendedMatch>,
+    extended_match: u16,
 }
 
 assert_struct_sizes!(SlicePatchData, size=32, align=32);
@@ -236,24 +248,20 @@ impl SlicePatchData {
         patch_mask: 0,
         closed_four_mask: 0,
         extended_mask: 0,
-        extended_match: None,
+        extended_match: 0,
     };
 
     const fn equals(self, other: Self) -> bool {
         self.patch_mask == other.patch_mask
             && self.closed_four_mask == other.closed_four_mask
             && self.extended_mask == other.extended_mask
-            && matches!((self.extended_match, other.extended_match),
-                (None, None) | (Some(Left), Some(Left)) | (Some(Right), Some(Right))
-            )
+            && self.extended_match == other.extended_match
     }
 
     pub const fn merge(self, other: Self) -> Self {
-        let extended_match = if self.extended_match.is_some() {
-            self.extended_match
-        } else {
-            other.extended_match
-        };
+        if self.extended_match != 0 && other.extended_match != 0 {
+            assert!(self.extended_match == other.extended_match);
+        }
 
         let self_fours: [u8; 8] = self.closed_four_mask.to_le_bytes();
         let other_fours: [u8; 8] = other.closed_four_mask.to_le_bytes();
@@ -271,13 +279,13 @@ impl SlicePatchData {
             patch_mask: self.patch_mask | other.patch_mask | u64::from_le_bytes(double_four_mask),
             closed_four_mask: self.closed_four_mask ^ other.closed_four_mask,
             extended_mask: self.extended_mask | other.extended_mask,
-            extended_match
+            extended_match: self.extended_match | other.extended_match,
         }
     }
 }
 
-const BLACK_LUT_SIZE: usize = 87;
-const WHITE_LUT_SIZE: usize = 71;
+const BLACK_LUT_SIZE: usize = 116;
+const WHITE_LUT_SIZE: usize = 113;
 
 #[repr(align(32))]
 struct PatchLut {
@@ -331,16 +339,16 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
             embed_pattern!(black, $mirror, $pattern, $($patch),+);
             embed_pattern!(white, $mirror, $pattern, $($patch),+);
         };
-        ($color:ident,asymmetry,long-pattern,$direction:expr,$pattern:literal,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, Some($direction), $pattern, fill_array!($($patch),+));
-            flash_pattern!($color, rev=true, Some($direction.reverse()), $pattern, fill_array!($($patch),+));
+        ($color:ident,asymmetry,long-pattern,$left:ident,$pattern:literal,$right:ident,$($patch:literal),+) => {
+            flash_pattern!($color, rev=false, extended_match($left, $right), $pattern, fill_array!($($patch),+));
+            flash_pattern!($color, rev=true, extended_match($right, $left), $pattern, fill_array!($($patch),+));
         };
         ($color:ident,symmetry,$pattern:literal,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, Option::None, $pattern, fill_array!($($patch),+));
+            flash_pattern!($color, rev=false, 0, $pattern, fill_array!($($patch),+));
         };
         ($color:ident,asymmetry,$pattern:literal,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, Option::None, $pattern, fill_array!($($patch),+));
-            flash_pattern!($color, rev=true, Option::None, $pattern, fill_array!($($patch),+));
+            flash_pattern!($color, rev=false, 0, $pattern, fill_array!($($patch),+));
+            flash_pattern!($color, rev=true, 0, $pattern, fill_array!($($patch),+));
         };
     }
 
@@ -365,55 +373,75 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
 
     // potential-three
 
-    embed_pattern!(both, asymmetry, "..O....!", "..O.T..!", "..O..T.!");
-    embed_pattern!(both, asymmetry, "X.O....!", "X.OT...!", "X.O.T..!", "X.O..T.!");
-    embed_pattern!(both, asymmetry, "...O...!", "...OT..!", "...O.T.!");
-    embed_pattern!(both, asymmetry, "X..O...!", "X.TO...!", "X..OT..!", "X..O.T.!");
+    embed_pattern!(both, asymmetry, "!..O...!", "!..OT..!");
+    embed_pattern!(both, asymmetry, "!.O....!", "!.O.T..!");
 
-    // white-potential-three
+    embed_pattern!(black, asymmetry, "X.O....!", "X.OT...!");
+    embed_pattern!(black, asymmetry, "X..O...!", "X.TO...!");
+    embed_pattern!(black, asymmetry, "X...O..!", "X.T.O..!");
+    embed_pattern!(black, asymmetry, "X....O.!", "X.T..O.!");
+    embed_pattern!(black, asymmetry, long-pattern, Any, "!.O....!", NotSelfStone, "!.O..T.!"); // !.O....![!]
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, "...O..!O", SelfStone, "...OT.!O"); // [!]...O..!O[O]
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, "....O.!O", SelfStone, "...TO.!O"); // [!]....O.!O[O]
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, "..O...!O", NotSingleSelfStone, "..O.T.!O"); // [!]..O...!O[!|OO]
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, ".O....!O", NotSingleSelfStone, ".O..T.!O"); // [!].O....!O[!|OO]
 
-    embed_pattern!(white, asymmetry, "O.O....!", "O.O..T.!");
-    embed_pattern!(white, asymmetry, "O..O...!", "O..O.T.!");
-    embed_pattern!(white, asymmetry, "O...O..!", "O...OT.!");
-    embed_pattern!(white, asymmetry, "O....O.!", "O...TO.!");
-    embed_pattern!(white, asymmetry, "!O....O.", "!O.T..O.", "!O..T.O.");
+    embed_pattern!(white, asymmetry, "X.O....", "X.OT...");
+    embed_pattern!(white, asymmetry, "X..O...", "X.TO...");
+    embed_pattern!(white, asymmetry, "X...O..", "X.T.O..");
+    embed_pattern!(white, asymmetry, "X....O.", "X.T..O.");
+    embed_pattern!(white, asymmetry, ".O....!!", ".O..T.!!");
+    embed_pattern!(white, asymmetry, ".O....OX", ".O..T.OX");
+    embed_pattern!(white, asymmetry, long-pattern, Any, "!.O....O", NotSelfStone, "!.O.T..O"); // !.O....O[!]
+    embed_pattern!(white, asymmetry, long-pattern, Any, ".O....!O", NotSelfStone, ".O..T.!O"); // .O....!O[!]
 
     // potential-closed-four
 
-    embed_pattern!(both, symmetry, "!O...O!", "!O.E.O!");
-    embed_pattern!(both, asymmetry, "!O...O!!", "!O..EO!!");
-    embed_pattern!(both, asymmetry, "!O...OXO", "!O..EOXO");
-    embed_pattern!(both, asymmetry, ".OO...!", ".OO..E!");
-    embed_pattern!(both, asymmetry, ".O.O..!", ".O.O.E!");
-    embed_pattern!(both, asymmetry, ".O..O.!!", ".O..OE!!");
-    embed_pattern!(both, asymmetry, ".O..O.XO", ".O..OEXO");
-    embed_pattern!(both, asymmetry, "XOO...!", "XOOE..!", "XOO.E.!", "XOO..E!");
-    embed_pattern!(both, asymmetry, "XO.O..!", "XOEO..!", "XO.OE.!", "XO.O.E!");
-    embed_pattern!(both, asymmetry, "XO..O.!!", "XOE.O.!!", "XO.EO.!!", "XO..OE!!");
-    embed_pattern!(both, asymmetry, "XO..O.XO", "XOE.O.XO", "XO.EO.XO", "XO..OEXO");
-    embed_pattern!(both, asymmetry, "XO..O..O", "XOE.O..O", "XO.EO..O");
-    embed_pattern!(both, asymmetry, "X.OO..!", "XEOO..!");
-    embed_pattern!(both, asymmetry, "X.O.O.!", "XEO.O.!");
-    embed_pattern!(both, asymmetry, "X..OO.!", "XE.OO.!");
     embed_pattern!(both, asymmetry, "X.OO..X", "X.OOE.X");
     embed_pattern!(both, symmetry, "X.O.O.X", "X.OEO.X");
 
-    // black-potential-closed-four
+    // black-potential-four
+
+    embed_pattern!(black, symmetry, "!O...O!", "!OE..O!", "!O.E.O!", "!O..EO!");
+    embed_pattern!(black, asymmetry, "!.O..O!", "!EO..O!");
+    embed_pattern!(black, asymmetry, "!..O.O!", "!E.O.O!");
+    embed_pattern!(black, asymmetry, "!OO...!", "!OO..E!");
+
+    embed_pattern!(black, asymmetry, "XOO...!", "XOOE..!", "XOO.E.!");
+    embed_pattern!(black, asymmetry, "XO.O..!", "XOEO..!", "XO.OE.!");
+    embed_pattern!(black, asymmetry, "XO..O.!", "XOE.O.!", "XO.EO.!");
+    embed_pattern!(black, asymmetry, "X.OO..!", "XEOO..!");
+    embed_pattern!(black, asymmetry, "X.O.O.!", "XEO.O.!");
+    embed_pattern!(black, asymmetry, "X..OO.!", "XE.OO.!");
 
     embed_pattern!(black, asymmetry, "O.OO...!", "O.OO.E.!");
     embed_pattern!(black, asymmetry, "O.O.O..!", "O.O.OE.!");
-    embed_pattern!(black, asymmetry, "O.O..O.!", "O.O.EO.!");
-    embed_pattern!(black, asymmetry, long-pattern, Left, "O.O..O.!", "O.OE.O.!");
+    embed_pattern!(black, asymmetry, "O.O..O.!", "O.OE.O.!", "O.O.EO.!");
+    embed_pattern!(black, asymmetry, "O..O.O.!", "O.EO.O.!");
+    embed_pattern!(black, asymmetry, "O...OO.!", "O.E.OO.!");
     embed_pattern!(black, asymmetry, "O..OO..X", "O..OOE.X");
-    embed_pattern!(black, asymmetry, long-pattern, Left, "O..O.O..", "O.EO.O..");
     embed_pattern!(black, asymmetry, "O..O.O.X", "O..OEO.X");
-    embed_pattern!(black, asymmetry, long-pattern, Left, "O..O.O.X", "O.EO.O.X");
-    embed_pattern!(black, asymmetry, "O...OO..", "O.E.OO..");
-    embed_pattern!(black, asymmetry, "O...OO.X", "O.E.OO.X", "O..EOO.X");
+    embed_pattern!(black, asymmetry, "O...OO.X", "O..EOO.X");
 
-    embed_pattern!(black, asymmetry, long-pattern, Right, "OO.OO...", "OO.OOE..");
-    embed_pattern!(black, asymmetry, long-pattern, Right, "OO.O.O..", "OO.OEO..");
-    embed_pattern!(black, asymmetry, long-pattern, Right, "OO..OO..", "OO.EOO..");
+    embed_pattern!(black, asymmetry, long-pattern, Any, "O..OO...", SelfStone, "O..OOE.."); // O..OO...[O]
+    embed_pattern!(black, asymmetry, long-pattern, Any, "O..O.O..", SelfStone, "O..OEO.."); // O..O.O..[O]
+    embed_pattern!(black, asymmetry, long-pattern, Any, "OO.OO...", NotSelfStone, "OO.OOE.."); // OO.OO...[!]
+    embed_pattern!(black, asymmetry, long-pattern, Any, "OO.O.O..", NotSelfStone, "OO.OEO.."); // OO.O.O..[!]
+    embed_pattern!(black, asymmetry, long-pattern, Any, "OO..OO..", NotSelfStone, "OO.EOO.."); // OO..OO..[!]
+
+    // white-potential-four
+
+    embed_pattern!(white, symmetry, "O...O", "OE..O", "O.E.O", "O..EO");
+    embed_pattern!(white, asymmetry, ".O..O", "EO..O");
+    embed_pattern!(white, asymmetry, "..O.O", "E.O.O");
+    embed_pattern!(white, asymmetry, "OO...", "OO..E");
+
+    embed_pattern!(white, asymmetry, "XOO...", "XOOE..", "XOO.E.");
+    embed_pattern!(white, asymmetry, "XO.O..", "XOEO..", "XO.OE.");
+    embed_pattern!(white, asymmetry, "XO..O.", "XOE.O.", "XO.EO.");
+    embed_pattern!(white, asymmetry, "X.OO..", "XEOO..");
+    embed_pattern!(white, asymmetry, "X.O.O.", "XEO.O.");
+    embed_pattern!(white, asymmetry, "X..OO.", "XE.OO.");
 
     // black-open-three
 
@@ -421,13 +449,13 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
     embed_pattern!(black, asymmetry, "X..OO..!", "X.3OO..!");
     embed_pattern!(black, asymmetry, "!.O.O..!", "!.O3O..!", "!.O.O3.!");
     embed_pattern!(black, symmetry, "!.O..O.!", "!.O3.O.!", "!.O.3O.!");
-    embed_pattern!(black, asymmetry, long-pattern, Left, "..OO...O", "..OO3..O"); // [!]..OO...O
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, "..OO...O", Any, "..OO3..O"); // [!]..OO...O
 
     // white-open-three
 
     embed_pattern!(white, asymmetry, ".OO...!", ".OO.3.!");
     embed_pattern!(white, asymmetry, ".OO...O!", ".OO.3.O!");
-    embed_pattern!(white, asymmetry, long-pattern, Right, ".OO...OO", ".OO.3.OO"); // .OO...OO[!]
+    embed_pattern!(white, asymmetry, long-pattern, Any, ".OO...OO", NotSelfStone, ".OO.3.OO"); // .OO...OO[!]
 
     embed_pattern!(white, asymmetry, "!.OO...", "!.OO3..");
     embed_pattern!(white, asymmetry, "X..OO..", "X.3OO..");
@@ -454,7 +482,7 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
     embed_pattern!(black, asymmetry, "O.OO.O.!", "O.OOFO.!");
     embed_pattern!(black, asymmetry, "O.O.OO.!", "O.OFOO.!");
     embed_pattern!(black, asymmetry, "O..OOO.!", "O.FOOO.!");
-    embed_pattern!(black, asymmetry, long-pattern, Left, "..OOO..O", "..OOOF.O", "C.OOO..O"); // [!]..OOO..O
+    embed_pattern!(black, asymmetry, long-pattern, NotSelfStone, "..OOO..O", Any, "..OOOF.O", "C.OOO..O"); // [!]..OOO..O
 
     // white-closed-four
 
@@ -473,6 +501,7 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
     embed_pattern!(white, asymmetry, "XO.OO.", "XOFOO.");
     embed_pattern!(white, asymmetry, "X.OOO.", "XFOOO.");
     embed_pattern!(white, asymmetry, "X.OOO..", "X.OOO.C");
+    embed_pattern!(white, asymmetry, "O.OOO..", "O.OOO.C");
 
     // black open-four
 
@@ -535,6 +564,8 @@ const fn flash_vector_variant(
                 return;
             }
         });
+
+        unreachable!()
     }
 }
 
@@ -601,7 +632,7 @@ const fn compress_pattern_lut<const N: usize>(
     patch_top + 1
 }
 
-const fn build_slice_patch_data(extended_match: Option<ExtendedMatch>, reversed: bool, sources: [&str; 4]) -> SlicePatchData {
+const fn build_slice_patch_data(extended_match: u16, reversed: bool, sources: [&str; 4]) -> SlicePatchData {
     let mut patch_mask: [u8; 8] = [0; 8];
     let mut closed_four_mask: [u8; 8] = [0; 8];
 
@@ -617,7 +648,7 @@ const fn build_slice_patch_data(extended_match: Option<ExtendedMatch>, reversed:
         }
     });
 
-    if extended_match.is_some() {
+    if extended_match != 0 {
         SlicePatchData {
             patch_mask: 0,
             closed_four_mask: 0,

@@ -123,12 +123,6 @@ macro_rules! impl_color_container {
 
                 $name([f(Color::Black, black), f(Color::White, white)])
             }
-
-            pub fn iter(&self) -> impl Iterator<Item = (Color, &T)> {
-                Color::ALL
-                    .map(|color| (color, &self[color]))
-                    .into_iter()
-            }
         }
 
         impl<T: Copy> $name<T> {

@@ -7,7 +7,7 @@ use std::simd::cmp::SimdOrd;
 use std::simd::num::SimdInt;
 
 pub const SEGMENT_SIZE: usize = 16;
-pub const SEGMENT_LENGTH: usize = 5;
+const SEGMENT_LENGTH: usize = 5;
 
 pub type SegmentFeature = Simd<i16, SEGMENT_SIZE>;
 pub type SegmentSum = Simd<i32, SEGMENT_SIZE>;
@@ -28,11 +28,9 @@ impl Segments {
     fn accumulate_slice<const D: Direction, const N: usize>(
         &self, start: usize, stride: usize, length: usize, sums: &mut [SegmentFeature; N],
     ) {
-        const { assert!(N == 1 || N == BOARD_SIZE) }
-
         let mut sum = SegmentFeature::splat(0);
-        for i in 0 .. SEGMENT_LENGTH - 1 {
-            sum += self.messages[start + stride * i];
+        for idx in 0 .. SEGMENT_LENGTH - 1 {
+            sum += self.messages[start + stride * idx];
         }
 
         for offset in 0 .. length - (SEGMENT_LENGTH - 1) {

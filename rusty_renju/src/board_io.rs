@@ -223,9 +223,9 @@ impl<const R: RuleKind> Board<R> {
     }
 
     pub fn to_string_with_pattern_analysis(&self) -> String {
-        fn build_each_color_string<const R: RuleKind>(board: &Board<R>, color: Color) -> String {
-            fn render_pattern<const R: RuleKind>(board: &Board<R>, color: Color, extract: fn(&Pattern) -> u32) -> String {
-                board.render_with_attributes(|_, item| {
+        let render_color = |color: Color| {
+            let render_pattern = |extract: fn(&Pattern) -> u32| {
+                self.render_with_attributes(|_, item| {
                     match item {
                         &BoardIterItem::Stone(color) => char::from(color).to_string(),
                         BoardIterItem::Pattern(pattern) => {
@@ -239,24 +239,24 @@ impl<const R: RuleKind> Board<R> {
                         }
                     }
                 }, |_, _| None)
-            }
+            };
 
-            let open_three = format!("open_three\n{}", render_pattern(board, color, Pattern::count_open_three));
-            let closed_four = format!("closed_four\n{}", render_pattern(board, color, Pattern::count_closed_four));
-            let open_four = format!("open_four\n{}", render_pattern(board, color, Pattern::count_open_four));
-            let close_three = format!("close_three\n{}", render_pattern(board, color, Pattern::count_close_three));
-            let potential_three = format!("potential_three\n{}", render_pattern(board, color, Pattern::count_potential_three));
-            let potential_four = format!("potential_four\n{}", render_pattern(board, color, Pattern::count_potential_four));
-            let five = format!("five\n{}", render_pattern(board, color, Pattern::count_five));
+            let open_three = format!("open_three\n{}", render_pattern(Pattern::count_open_three));
+            let closed_four = format!("closed_four\n{}", render_pattern(Pattern::count_closed_four));
+            let open_four = format!("open_four\n{}", render_pattern(Pattern::count_open_four));
+            let close_three = format!("close_three\n{}", render_pattern(Pattern::count_close_three));
+            let potential_three = format!("potential_three\n{}", render_pattern(Pattern::count_potential_three));
+            let potential_four = format!("potential_four\n{}", render_pattern(Pattern::count_potential_four));
+            let five = format!("five\n{}", render_pattern(Pattern::count_five));
 
             join_str_horizontally(&[&open_three, &closed_four, &open_four, &close_three, &potential_three, &potential_four, &five])
-        }
+        };
 
         format!(
             "player={}\n{self}\nblack\n{}\nwhite\n{}",
             self.player,
-            build_each_color_string::<R>(self, Color::Black),
-            build_each_color_string::<R>(self, Color::White)
+            render_color(Color::Black),
+            render_color(Color::White)
         )
     }
 

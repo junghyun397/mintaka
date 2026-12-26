@@ -166,24 +166,9 @@ impl Pattern {
     }
 
     pub fn threat(&self) -> ThreatKind {
-        let closed_fours = self.count_closed_four();
-        let open_threes = self.count_open_three();
-
-        if self.has_five() {
-            ThreatKind::Five
-        } else if self.has_open_four() || closed_fours > 1 {
-            ThreatKind::ForkFour
-        } else if closed_fours != 0 && open_threes != 0 {
-            ThreatKind::ThreeFour
-        } else if closed_fours != 0 {
-            ThreatKind::ClosedFour
-        } else if open_threes > 1 {
-            ThreatKind::DoubleThree
-        } else if open_threes != 0 {
-            ThreatKind::OpenThree
-        } else {
-            ThreatKind::Quiet
-        }
+        ThreatKind::from_counts(
+            self.has_five(), self.has_open_four(), self.count_closed_four(), self.count_open_three(),
+        )
     }
 }
 
@@ -203,6 +188,22 @@ impl ThreatKind {
         Self::Quiet, Self::OpenThree, Self::DoubleThree, Self::ClosedFour,
         Self::ThreeFour, Self::ForkFour, Self::Five,
     ];
+
+    pub const fn from_counts(five: bool, open_four: bool, closed_fours: u32, open_threes: u32) -> Self {
+        if five {
+            Self::Five
+        } else if open_four || closed_fours > 1 {
+            Self::ForkFour
+        } else {
+            match (closed_fours, open_threes) {
+                (0, 0) => Self::Quiet,
+                (0, 1) => Self::OpenThree,
+                (0, _) => Self::DoubleThree,
+                (_, 0) => Self::ClosedFour,
+                _ => Self::ThreeFour,
+            }
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone)]
