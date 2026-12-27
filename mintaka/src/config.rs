@@ -17,7 +17,7 @@ pub enum SearchObjective {
 #[cfg_attr(feature = "serde", serde_with::skip_serializing_none)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Config {
-    pub draw_condition: Option<u32>,
+    pub draw_in: Option<u32>,
 
     pub max_depth: Option<Depth>,
     pub max_quiescence_depth: Option<Depth>,
@@ -34,7 +34,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            draw_condition: None,
+            draw_in: None,
             max_depth: None,
             max_quiescence_depth: None,
             tt_size: ByteSize::from_mib(128),
@@ -48,7 +48,7 @@ impl Default for Config {
 
 impl Config {
     pub const UNLIMITED_CONFIG: Self = Self {
-        draw_condition: None,
+        draw_in: None,
         max_depth: None,
         max_quiescence_depth: None,
         tt_size: ByteSize::from_mib(1024 * 1024 * 1024),

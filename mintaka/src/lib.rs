@@ -21,5 +21,6 @@ pub mod utils;
 pub mod search_endgame;
 pub mod params;
 pub mod endgame_solver;
+mod search_shape;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

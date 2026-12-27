@@ -9,7 +9,7 @@ mod bench_endgame {
     use mintaka::memo::history_table::HistoryTable;
     use mintaka::memo::lmr_table::LmrTable;
     use mintaka::memo::transposition_table::TranspositionTable;
-    use mintaka::search_endgame::{ThreatSearchKind, endgame_proof};
+    use mintaka::search_endgame::{EndgameSearchKind, endgame_proof};
     use mintaka::thread_data::ThreadData;
     use mintaka::thread_type::WorkerThread;
     use rusty_renju::board;
@@ -35,7 +35,7 @@ mod bench_endgame {
         );
 
         b.iter(|| {
-            let proof = endgame_proof::<{ RuleKind::Renju }, { ThreatSearchKind::VCF }>(
+            let proof = endgame_proof::<{ RuleKind::Renju }, { EndgameSearchKind::VCF }>(
                 &mut td, &mut state,
             );
             tt.clear();

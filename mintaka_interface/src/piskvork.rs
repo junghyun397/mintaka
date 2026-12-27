@@ -149,7 +149,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
                     let result = game_agent.command(Command::Play {
                         hash: game_agent.state().board.hash_key,
                         pos: best_pos.into(),
-                        draw_condition: config.draw_condition,
+                        draw_in: config.draw_in,
                     });
 
                     match result {
@@ -529,7 +529,7 @@ struct Presets;
 #[allow(dead_code)]
 impl Presets {
     const FASTGAME: Config = Config {
-        draw_condition: None,
+        draw_in: Some(201),
         max_depth: None,
         max_quiescence_depth: None,
 
@@ -546,7 +546,7 @@ impl Presets {
     };
 
     const STANDARD: Config = Config {
-        draw_condition: None,
+        draw_in: Some(201),
         max_depth: None,
         max_quiescence_depth: None,
 
@@ -563,7 +563,7 @@ impl Presets {
     };
 
     const FINAL: Config = Config {
-        draw_condition: None,
+        draw_in: Some(201),
         max_depth: None,
         max_quiescence_depth: None,
 

@@ -92,9 +92,8 @@ class Opening:
     sequence: str
     rule: RuleKind
 
-    def board(self) -> Board:
-        moves = [Pos.from_string(move) for move in POS_RE.findall(self.sequence)]
-        return Board.from_history(moves, self.rule)
+    def moves(self) -> list[Pos]:
+        return [Pos.from_string(move) for move in POS_RE.findall(self.sequence)]
 
     def to_json(self):
         return {"initial_color": self.initial_color.name, "sequence": self.sequence, "rule": self.rule.name}
@@ -275,7 +274,7 @@ class Engine:
             self._command(f"time total {remaining}")
 
 
-def spawn_process(path, params, resource: TimeManager, opening: Opening) -> subprocess.Popen:
+def spawn_process(path, params, resource: TimeManager, opening: Opening, draw_in: int) -> subprocess.Popen:
     resource_param = [
         "--time-unit", resource.time_unit.value,
         "--time-total", str(resource.total_remaining or 0),
@@ -287,7 +286,7 @@ def spawn_process(path, params, resource: TimeManager, opening: Opening) -> subp
         [path]
             + shlex.split(params)
             + resource_param
-            + ["--history", opening.sequence],
+            + ["--history", opening.sequence, "--draw-in", str(draw_in)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=sys.stderr,
@@ -339,7 +338,7 @@ def play_game(
         path_params_resource: PathParamsResource,
         draw_in: int, opening: Opening, first_player: Player
 ) -> GameSnapshot:
-    board = opening.board()
+    board = Board.from_history(opening.moves(), opening.rule)
     history = opening.sequence
 
     colors = {first_player: board.player_color, first_player.flip(): board.player_color.flip()}
@@ -354,13 +353,13 @@ def play_game(
         engines: dict[Player, Engine] = {}
 
         for player, (path, params, resource) in path_params_resource.items():
-            process = stack.enter_context(spawn_process(path, params, resource, opening))
+            process = stack.enter_context(spawn_process(path, params, resource, opening, draw_in))
             stack.callback(process.terminate)
 
             engines[player] = Engine(process, copy.copy(resource))
 
         try:
-            for ply in range(1, draw_in + 1):
+            for moves in range(len(opening.moves()) + 1, draw_in + 1):
                 player = players[board.player_color]
                 engine = engines[player]
                 move, duration = engine.gen()
@@ -380,7 +379,7 @@ def play_game(
                     winner = (players[color], color)
                     break
 
-                if board.is_full() or ply == draw_in:
+                if board.is_full() or moves == draw_in:
                     break
 
                 engine.play(move)
@@ -469,7 +468,7 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 
     parser.add_argument("--time-unit", type=str, choices=[unit.value for unit in TimeUnit], default=TimeUnit.CLOCK.value)
 
-    parser.add_argument("--draw-in", type=int, default=225)
+    parser.add_argument("--draw-in", type=int, default=201)
 
     parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], default="INFO")
 

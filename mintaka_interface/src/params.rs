@@ -35,15 +35,20 @@ impl<const R: RuleKind> Params<R> {
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--board" | "-b" => {
+                "--board" => {
                     board = Some(args.next().ok_or("board not provided.")?
                         .parse::<Board<R>>()?);
                 }
-                "--history" | "-h" => {
+                "--history" => {
                     history = Some(args.next().ok_or("history not provided.")?
                         .parse::<History>()?);
                 }
-                "--time-unit" | "-u" => {
+                "--draw-in" => {
+                    config.draw_in = Some(args.next().ok_or("draw-in not provided.")?
+                        .parse::<u32>()
+                        .map_err(|_| "invalid draw in moves.")?);
+                }
+                "--time-unit" => {
                     config.initial_timer.time_unit = args.next().ok_or("time unit not provided.")?
                         .parse::<TimeUnit>()?;
                 }
@@ -62,19 +67,19 @@ impl<const R: RuleKind> Params<R> {
                         .parse::<u32>()
                         .map_err(|_| "invalid turn time.")?);
                 }
-                "--memory-in-mib" | "-m" => {
+                "--memory-in-mib" => {
                     let memory_in_mib = args.next().ok_or("memory not provided.")?
                         .parse::<u32>()
                         .map_err(|_| "invalid memory size.")?;
 
                     config.tt_size = ByteSize::from_mib(memory_in_mib as u64);
                 }
-                "--workers" | "-w" => {
+                "--workers" => {
                     config.workers = args.next().ok_or("workers not provided.")?
                         .parse::<u32>()
                         .map_err(|_| "invalid workers number.")?;
                 }
-                "--pondering" | "-p" => {
+                "--pondering" => {
                     config.pondering = true;
                 }
                 "--command-sequence" => {

@@ -17,7 +17,7 @@ pub enum Command {
     Play {
         hash: HashKey,
         pos: MaybePos,
-        draw_condition: Option<u32>,
+        draw_in: Option<u32>,
     },
     Set {
         hash: HashKey,
@@ -44,7 +44,7 @@ pub enum Command {
     Play {
         hash: HashKey,
         pos: MaybePos,
-        draw_condition: Option<u32>,
+        draw_in: Option<u32>,
     },
     Set {
         hash: HashKey,

@@ -1,3 +1,4 @@
+use crate::config::Config;
 use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
@@ -5,45 +6,37 @@ use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator::{TT_MOVE_SCORE, generate_endgame_moves, generate_full_endgame_moves};
 use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList};
 use crate::principal_variation::PrincipalVariation;
+use crate::search_shape::{find_forbidden_win, winning_three_four_response};
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
 use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
+use rusty_renju::bitfield::Bitfield;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
+use rusty_renju::pattern;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
-use crate::config::Config;
-use rusty_renju::bitfield::Bitfield;
-use rusty_renju::pattern;
 
-pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameState<R>, ply: usize) -> (MaybeScore, MaybePos) {
-    fn mate_in_ply<const R: RuleKind>(config: &Config, state: &GameState<R>, mate_in: usize, score: Score, pos: MaybePos) -> (MaybeScore, MaybePos) {
-        let draw_condition = config.draw_condition
-            .map(|draw_in|
-                (draw_in as usize).saturating_sub(state.history.len())
-            )
-            .unwrap_or(usize::MAX)
-            .min(pos::BOARD_SIZE - state.board.stones as usize);
-
-        let score =
-            if mate_in > draw_condition {
-                Score::DRAW.into()
-            } else {
-                score.into()
-            };
-
-        (score, pos)
-    }
+pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &GameState<R>, ply: usize) -> (MaybeScore, MaybePos) {
+    let mate_in_ply = |mate_in: usize, score: fn(usize) -> Score, pos: MaybePos| {
+        if config.draw_in.is_some_and(|limit| state.len() + mate_in > limit as usize) {
+            (Score::DRAW.into(), pos)
+        } else {
+            (score(ply + mate_in).into(), pos)
+        }
+    };
 
     // five
     if let Some(pos) = state.board.patterns.five_pos[state.board.player][0].ok() {
-        return mate_in_ply(config, state, 1, Score::win_in(ply + 1), pos.into())
+        return mate_in_ply(1, Score::win_in, pos.into())
     }
+
+    let effective_fork_fours = state.board.patterns.effective_fork_four_field(state.board.player);
 
     // opponent-five
     if let five_pos = state.board.patterns.five_pos[!state.board.player]
@@ -52,78 +45,56 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
         if R == RuleKind::Renju
             && !state.board.is_legal_move(pos)
         {
-            return mate_in_ply(config, state, 2, Score::lose_in(ply + 2), MaybePos::NONE)
+            return mate_in_ply(2, Score::lose_in, MaybePos::NONE)
         }
 
         if five_pos[1].is_some() {
-            return mate_in_ply(config, state, 2, Score::lose_in(ply + 2), pos.into())
+            return mate_in_ply(2, Score::lose_in, pos.into())
+        }
+
+        if effective_fork_fours.is_hot(pos) {
+            return mate_in_ply(3, Score::win_in, pos.into())
         }
 
         return (MaybeScore::NONE, pos.into())
     }
 
     // open-or-double-four
-    if let Some(pos) = state.board.patterns.effective_fork_four_field(state.board.player).first_pos() {
-        return mate_in_ply(config, state, 3, Score::win_in(ply + 3), pos.into());
+    if let Some(pos) = effective_fork_fours.first_pos() {
+        return mate_in_ply(3, Score::win_in, pos.into());
     }
 
     // forbidden
     if R == RuleKind::Renju && state.board.player == Color::White
-        && let candidate_field = state.board.patterns.indexes[Color::White].closed_fours
-            & state.board.patterns.candidate_forbidden_field
-        && let Some(pos) = candidate_field.iter_hot_pos()
-            .find_map(|defense| {
-                let direction = state.board.patterns.field[Color::White][defense.idx_usize()].iter_closed_four_directions().next()?;
-                let attack = state.board.closed_four_response(Color::White, defense, direction)?;
-
-                let (_, unset_cache) = state.board.set_mut(attack);
-                let forbidden_defense = !state.board.is_legal_move(defense);
-                state.board.restore_mut(attack, &unset_cache);
-
-                forbidden_defense.then_some(attack)
-            })
+        && let Some(pos) = find_forbidden_win(&state.board)
     {
-        return mate_in_ply(config, state, 3, Score::win_in(ply + 3), pos.into())
+        return mate_in_ply(3, Score::win_in, pos.into())
     }
 
     // three-four fork
-    if let candidate_field = state.board.patterns.effective_fork_three_four_field(state.board.player)
-        && let Some(pos) = candidate_field.iter_hot_pos()
-            .find_map(|pos| 'inspect: {
-                let direction = state.board.patterns.field[state.board.player][pos.idx_usize()].iter_closed_four_directions().next()?;
-                let defense = state.board.closed_four_response(state.board.player, pos, direction)?;
-
-                if state.board.patterns.field[!state.board.player][defense.idx_usize()].has_any_four() {
-                    break 'inspect None;
-                }
-
-                if R != RuleKind::Renju || state.board.player == Color::White {
-                    break 'inspect Some(pos);
-                }
-
-                let (_, attack_cache) = state.board.set_mut(pos);
-                let (_, defense_cache) = state.board.set_mut(defense);
-
-                let has_open_four = !state.board.patterns.effective_fork_four_field(Color::Black).is_empty();
-
-                state.board.restore_mut(defense, &defense_cache);
-                state.board.restore_mut(pos, &attack_cache);
-
-                has_open_four.then_some(pos)
-            })
+    if let Some(pos) = state.board.patterns.effective_fork_three_four_field(state.board.player).iter_hot_pos()
+        .find(|&attack| winning_three_four_response::<R, false>(&state.board, attack).is_some())
     {
-        return mate_in_ply(config, state, 5, Score::win_in(ply + 5), pos.into())
+        return mate_in_ply(5, Score::win_in, pos.into())
     }
 
     // double three
-    if (R != RuleKind::Renju || state.board.player == Color::White)
-        && !state.board.patterns.indexes[!state.board.player].has_any_four()
-        && let Some(pos) = state.board.patterns.indexes[state.board.player].open_threes.iter_hot_pos()
-            .find(|pos|
-                state.board.patterns.field[state.board.player][pos.idx_usize()].has_open_threes()
-            )
-    {
-        return mate_in_ply(config, state, 5, Score::win_in(ply + 5), pos.into())
+    if R != RuleKind::Renju || state.board.player == Color::White {
+        let counter_fours = state.board.patterns.indexes[!state.board.player].fours();
+        let mut candidates = state.board.patterns.indexes[state.board.player].open_threes;
+
+        if !counter_fours.is_empty() {
+            candidates &= state.board.patterns.indexes[!state.board.player].open_fours;
+            if candidates.is_empty() || counter_fours.count_hots() != 3 {
+                return (MaybeScore::NONE, MaybePos::NONE)
+            }
+        }
+
+        if let Some(pos) = candidates.iter_hot_pos()
+            .find(|pos| state.board.patterns.field[state.board.player][pos.idx_usize()].has_open_threes())
+        {
+            return mate_in_ply(5, Score::win_in, pos.into())
+        }
     }
 
     (MaybeScore::NONE, MaybePos::NONE)
@@ -132,15 +103,15 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &mut GameSt
 #[cfg_attr(feature = "typeshare", typeshare(serialized_as = "String"))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(std::marker::ConstParamTy, PartialEq, Eq)]
-pub enum ThreatSearchKind {
+pub enum EndgameSearchKind {
     VCF, VCT, Forced,
 }
 
-pub const fn min_endgame_stones<const T: ThreatSearchKind>() -> u8 {
+pub const fn min_endgame_stones<const T: EndgameSearchKind>() -> u8 {
     match T {
-        ThreatSearchKind::VCF => 9,
-        ThreatSearchKind::VCT => 6,
-        ThreatSearchKind::Forced => 6,
+        EndgameSearchKind::VCF => 9,
+        EndgameSearchKind::VCT => 6,
+        EndgameSearchKind::Forced => 6,
     }
 }
 
@@ -217,7 +188,7 @@ impl EndgameProof for SequenceProof {
     }
 }
 
-pub fn quiescence_search<const R: RuleKind, const T: ThreatSearchKind>(
+pub fn quiescence_search<const R: RuleKind, const T: EndgameSearchKind>(
     td: &mut ThreadData<R, impl ThreadType>,
     pv: &mut PrincipalVariation,
     depth_left: Depth,
@@ -233,7 +204,7 @@ pub fn quiescence_search<const R: RuleKind, const T: ThreatSearchKind>(
     };
 
     match T {
-        ThreatSearchKind::VCF => {
+        EndgameSearchKind::VCF => {
             match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, Score>(
                     td, &context, pv, state, pos::CENTER, depth_left, 0, alpha,
@@ -243,12 +214,12 @@ pub fn quiescence_search<const R: RuleKind, const T: ThreatSearchKind>(
                 ),
             }
         },
-        ThreatSearchKind::VCT => todo!(),
-        ThreatSearchKind::Forced => todo!()
+        EndgameSearchKind::VCT => todo!(),
+        EndgameSearchKind::Forced => todo!()
     }
 }
 
-pub fn endgame_proof<const R: RuleKind, const T: ThreatSearchKind>(
+pub fn endgame_proof<const R: RuleKind, const T: EndgameSearchKind>(
     td: &mut ThreadData<R, impl ThreadType>,
     state: &mut GameState<R>,
 ) -> Option<Vec<Pos>> {
@@ -261,7 +232,7 @@ pub fn endgame_proof<const R: RuleKind, const T: ThreatSearchKind>(
 
     let mut pv = PrincipalVariation::EMPTY;
     let proof = match T {
-        ThreatSearchKind::VCF => {
+        EndgameSearchKind::VCF => {
             match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, SequenceProof>(
                     td, &context, &mut pv, state, pos::CENTER, Depth::ZERO, 0, Score::NEG_INF,
@@ -271,8 +242,8 @@ pub fn endgame_proof<const R: RuleKind, const T: ThreatSearchKind>(
                 ),
             }
         },
-        ThreatSearchKind::VCT => todo!(),
-        ThreatSearchKind::Forced => todo!(),
+        EndgameSearchKind::VCT => todo!(),
+        EndgameSearchKind::Forced => todo!(),
     };
 
     if td.is_aborted() || !proof.score.is_win() || proof.sequence.is_empty() {
@@ -308,45 +279,55 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         return Pf::abort();
     }
 
-    td.batch_counter.increment();
+    if vcf_ply != 0 {
+        td.batch_counter.increment();
+    }
 
     td.selective_depth = td.selective_depth.max(Depth::from_i32(ply as i32));
 
     if state.board.stones as usize == pos::BOARD_SIZE
-        || td.config.draw_condition.is_some_and(|draw_in| state.len() as u32 >= draw_in)
+        || td.config.draw_in.is_some_and(|draw_in| state.len() as u32 >= draw_in)
     {
         return Pf::stand_pat(Score::DRAW);
     }
 
-    let (immediate_score, forced_move) = find_immediate_win(&td.config, state, ply);
-
-    if let Some(score) = immediate_score.ok() {
-        if score == Score::DRAW {
-            return Pf::stand_pat(Score::DRAW);
+    let forced_move = 'immediate_win: {
+        if vcf_ply == 0 && !Pf::COMPLETE_PROOF {
+            break 'immediate_win MaybePos::NONE;
         }
 
-        let mate_ply = (Score::MATE.value_i32() - score.value_i32().abs()) as usize;
+        let (immediate_score, forced_move) = find_immediate_win(&td.config, state, ply);
 
-        td.tt.store(
-            state.board.hash_key,
-            forced_move,
-            TTDepth::Proven,
-            Some(if score.is_win() { ScoreKind::LowerBound } else { ScoreKind::UpperBound }),
-            MaybeScore::NONE,
-            transposition_table::encode_mate_distance(score, ply).into(),
-            context.is_pv,
-        );
+        if let Some(score) = immediate_score.ok() {
+            if score == Score::DRAW {
+                return Pf::stand_pat(Score::DRAW);
+            }
 
-        if context.is_pv && ply < depth::MAX_PLY && let Some(pos) = forced_move.ok() {
-            pv.set(pos);
+            let mate_ply = (Score::MATE.value_i32() - score.value_i32().abs()) as usize;
+
+            td.tt.store(
+                state.board.hash_key,
+                forced_move,
+                TTDepth::Proven,
+                Some(if score.is_win() { ScoreKind::LowerBound } else { ScoreKind::UpperBound }),
+                MaybeScore::NONE,
+                transposition_table::encode_mate_distance(score, ply).into(),
+                context.is_pv,
+            );
+
+            if context.is_pv && ply < depth::MAX_PLY && let Some(pos) = forced_move.ok() {
+                pv.set(pos);
+            }
+
+            if score.is_win() {
+                return Pf::entry(forced_move.unwrap(), mate_ply);
+            }
+
+            return Pf::stand_pat(score);
         }
 
-        if score.is_win() {
-            return Pf::entry(forced_move.unwrap(), mate_ply);
-        }
-
-        return Pf::stand_pat(score);
-    }
+        forced_move
+    };
 
     let tt_depth = if Pf::COMPLETE_PROOF {
         depth_left - context.min_depth
@@ -451,9 +432,9 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         let mut moves = if let Some(pos) = forced_move.ok() {
             EndgameMoveList::unit(EndgameMoveEntry { pos, score: 0 })
         } else if Pf::COMPLETE_PROOF {
-            generate_full_endgame_moves::<R, { ThreatSearchKind::VCF }>(state)
+            generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }>(state)
         } else if vcf_ply == 0 {
-            let mut moves = generate_full_endgame_moves::<R, { ThreatSearchKind::VCF }>(state);
+            let mut moves = generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }>(state);
 
             for entry in moves.iter_mut() {
                 entry.score = pattern_ordering::score(&state.board, entry.pos);
@@ -462,17 +443,11 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             moves
         } else {
             if vcf_ply < 8 {
-                generate_endgame_moves::<R, { ThreatSearchKind::VCF }, { pattern::NONE }>(
-                    state, center_move,
-                )
+                generate_endgame_moves::<R, { EndgameSearchKind::VCF }, { pattern::NONE }>(state, center_move)
             } else {
                 generate_endgame_moves::<
-                    R,
-                    { ThreatSearchKind::VCF },
-                    { pattern::OPEN_THREE | pattern::POTENTIAL_FOUR | pattern::POTENTIAL_THREE }
-                >(
-                    state, center_move,
-                )
+                    R, { EndgameSearchKind::VCF }, { pattern::OPEN_THREE | pattern::POTENTIAL_FOUR | pattern::POTENTIAL_THREE }
+                >(state, center_move)
             }
         };
 
@@ -526,7 +501,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
 
             let proof = 'candidate: {
                 if state.board.stones as usize == pos::BOARD_SIZE
-                    || td.config.draw_condition.is_some_and(|draw_in| state.len() as u32 >= draw_in)
+                    || td.config.draw_in.is_some_and(|draw_in| state.len() as u32 >= draw_in)
                 {
                     break 'candidate Pf::stand_pat(Score::DRAW);
                 }

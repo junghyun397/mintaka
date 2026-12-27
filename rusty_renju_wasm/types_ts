@@ -104,7 +104,7 @@ export interface Timer {
 }
 
 export interface Config {
-	draw_condition?: number;
+	draw_in?: number;
 	max_depth?: Depth;
 	max_quiescence_depth?: Depth;
 	tt_size: ByteSize;
@@ -147,7 +147,7 @@ export type Command =
 	| { type: "Play", content: {
 	hash: HashKey;
 	pos: MaybePos;
-	draw_condition?: number;
+	draw_in?: number;
 }}
 	| { type: "Set", content: {
 	hash: HashKey;

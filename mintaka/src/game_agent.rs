@@ -112,7 +112,7 @@ impl<const R: RuleKind> GameAgent<R> {
 
     pub fn command(&mut self, command: Command) -> Result<CommandResult, GameError> {
         match command {
-            Command::Play { hash, pos, draw_condition } => {
+            Command::Play { hash, pos, draw_in } => {
                 if hash != self.state.board.hash_key {
                     return Err(GameError::HashMismatch);
                 }
@@ -137,7 +137,7 @@ impl<const R: RuleKind> GameAgent<R> {
 
                 if self.state.board.stones == pos::U8_BOARD_SIZE {
                     return Ok(CommandResult::finished(self.state.board.hash_key, GameResult::Full));
-                } else if draw_condition.is_some_and(|draw_in| self.state.len() as u32 >= draw_in) {
+                } else if draw_in.is_some_and(|draw_in| self.state.len() as u32 >= draw_in) {
                     return Ok(CommandResult::finished(self.state.board.hash_key, GameResult::Draw));
                 }
             },

@@ -45,7 +45,7 @@ pub enum MessageCommand {
 impl MessageCommand {
     pub fn into_command(self, config: &Config, hash: HashKey) -> Command {
         match self {
-            MessageCommand::Play { pos } => Command::Play { hash, pos, draw_condition: config.draw_condition },
+            MessageCommand::Play { pos } => Command::Play { hash, pos, draw_in: config.draw_in },
             MessageCommand::Set { pos, color } => Command::Set { hash, pos, color },
             MessageCommand::Unset { pos, color } => Command::Unset { hash, pos, color },
             MessageCommand::Undo => Command::Undo { hash },

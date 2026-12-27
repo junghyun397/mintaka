@@ -146,7 +146,7 @@ fn text_protocol<const R: RuleKind>(
                     let command = Command::Play {
                         hash: game_agent.state().board.hash_key,
                         pos: best_move.best_move.into(),
-                        draw_condition: config.draw_condition,
+                        draw_in: config.draw_in,
                     };
 
                     let response = execute_command(&mut game_agent, command);
@@ -380,9 +380,6 @@ fn match_command<const R: RuleKind>(
         }
         "gen" => {
             message_sender.launch(SearchObjective::Best, false, false);
-        }
-        "igen" => {
-            message_sender.launch(SearchObjective::Best, true, true);
         }
         "zero" => {
             message_sender.launch(SearchObjective::Zeroing, true, true);
