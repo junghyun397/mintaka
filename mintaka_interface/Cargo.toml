@@ -4,10 +4,7 @@ version = "1.0.0"
 edition = "2024"
 
 [features]
-neural-eval-renju = ["mintaka/neural-eval-renju"]
-neural-eval-gomoku = ["mintaka/neural-eval-gomoku"]
-neural-eval-freestyle = ["mintaka/neural-eval-freestyle"]
-neural-eval-fat = ["mintaka/neural-eval-fat"]
+neural-eval = ["mintaka/neural-eval"]
 
 enable-pmu = ["mintaka/enable-pmu"]
 

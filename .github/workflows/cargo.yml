@@ -33,7 +33,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Build neural eval
-      run: cargo build --workspace --all-targets --verbose --features neural-eval-renju
+      run: cargo build --workspace --all-targets --verbose --features neural-eval
 
     - name: Build heuristic eval
       run: cargo build --workspace --all-targets --verbose
@@ -60,7 +60,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Run tests neural eval
-      run: cargo test --verbose --features neural-eval-renju
+      run: cargo test --verbose --features neural-eval
 
     - name: Run tests heuristic eval
       run: cargo test --verbose

@@ -20,29 +20,25 @@ assert_struct_sizes!(ModelPack, size=370192, align=4);
 
 type PackBytes = [u8; size_of::<ModelPack>()];
 
-macro_rules! pack_ref {
-    ($feature:literal, $rule:literal) => {{
-        #[cfg(feature = $feature)]
-        {
-            #[repr(align(64))]
-            struct Aligned(PackBytes);
+#[repr(align(64))]
+struct Aligned(PackBytes);
 
-            static PACK: Aligned = Aligned(*include_bytes!(concat!("../../../models/", $rule, ".model.pack")));
-            Some(&PACK.0)
-        }
-        #[cfg(not(feature = $feature))]
-        None
+macro_rules! pack_ref {
+    ($rule:literal) => {{
+        static PACK: Aligned = Aligned(*include_bytes!(concat!("../../../models/", $rule, ".model.pack")));
+        &PACK.0
     }};
 }
 
 pub fn reference<const R: RuleKind>() -> (&'static Model, &'static Embedding) {
-    let bytes: Option<&'static PackBytes> = match R {
-        RuleKind::Renju => pack_ref!("neural-eval-renju", "renju"),
-        RuleKind::Gomoku => pack_ref!("neural-eval-gomoku", "gomoku"),
-        RuleKind::Freestyle => pack_ref!("neural-eval-freestyle", "freestyle"),
+    let bytes = const {
+        match R {
+            RuleKind::Renju => pack_ref!("renju"),
+            RuleKind::Gomoku => pack_ref!("gomoku"),
+            RuleKind::Freestyle => pack_ref!("freestyle"),
+        }
     };
 
-    let bytes = bytes.expect("missing model");
     let pack = unsafe { &*bytes.as_ptr().cast::<ModelPack>() };
 
     assert_eq!(&pack.header.magic, b"MNKMD001");

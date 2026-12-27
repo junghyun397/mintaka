@@ -18,7 +18,8 @@ crate-type = ["cdylib"]
 
 [features]
 panic_hook = ["dep:console_error_panic_hook"]
-default = []
+neural-eval = ["mintaka/neural-eval"]
+default = ["neural-eval"]
 
 [dependencies]
 rusty_renju = { path = "../rusty_renju", features = ["serde"] }

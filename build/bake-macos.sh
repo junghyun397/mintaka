@@ -23,7 +23,7 @@ build_rule() {
 build() {
     local binaries=()
 
-    build_rule renju --features neural-eval-renju
+    build_rule renju --features neural-eval
     build_rule gomoku
     build_rule freestyle
 
