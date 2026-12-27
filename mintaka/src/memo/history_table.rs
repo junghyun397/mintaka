@@ -13,7 +13,9 @@ use rusty_renju::utils::empty::Empty;
 use serde_with::{As, Same};
 use std::ops::{Deref, DerefMut};
 
-pub const MAX_HISTORY_SCORE: i32 = (i16::MAX / 2) as i32;
+pub const MAX_HISTORY_SCORE: i32 = params::HISTORY_RANGE - 1;
+const RECENT_RANGE: i32 = 128;
+const MAIN_DIVISOR: i16 = (params::HISTORY_RANGE / RECENT_RANGE) as i16;
 
 #[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -96,13 +98,7 @@ impl HistoryTable {
         let defense = board.patterns.field[!board.player][idx];
         let entry = &mut self.main[board.player][idx];
 
-        let multiplier = if attack.is_tactical() {
-            params::HT_TACTICAL_BONUS_MUL
-        } else {
-            params::HT_QUIET_BONUS_MUL
-        };
-
-        let bonus = (multiplier * depth * depth).to_i32();
+        let bonus = (params::HT_BONUS_MUL * depth * depth).to_i32();
 
         update_gravity_score(&mut entry.quiet_three_four[quiet_three_four_index(attack)], sign * bonus);
         update_recent_score(&mut entry.threats[threat_index(defense)][threat_index(attack)], sign);
@@ -135,16 +131,20 @@ impl HistoryTable {
 
 impl HistoryView<'_> {
     #[inline]
-    pub fn scores(&self, pos: Pos, attack: Pattern, defense: Pattern) -> (i16, i16, i16) {
+    pub fn score(&self, pos: Pos, attack: Pattern, defense: Pattern) -> (i16, i16) {
         let idx = pos.idx_usize();
         let entry = &self.main[idx];
-        let history = entry.quiet_three_four[quiet_three_four_index(attack)];
+        let main = entry.quiet_three_four[quiet_three_four_index(attack)];
         let threat = entry.threats[threat_index(defense)][threat_index(attack)];
 
-        let reply = i16::from(self.continuation_last[idx]);
-        let followup = i16::from(self.continuation_previous[idx]);
+        let last = i16::from(self.continuation_last[idx]);
+        let previous = i16::from(self.continuation_previous[idx]);
 
-        (history, 2 * reply + followup, 3 * i16::from(threat) / 4)
+        let continuation = 2 * last + previous;
+        let recent = 3 * i16::from(threat) / 4;
+        let bonus = (main / MAIN_DIVISOR + continuation + recent) / 2;
+
+        (main, bonus)
     }
 }
 
@@ -222,5 +222,5 @@ fn update_gravity_score(score: &mut i16, bonus: i32) {
 fn update_recent_score(score: &mut i8, sign: i32) {
     let current = i32::from(*score);
 
-    *score = (current + (sign * 128 - current) / 4) as i8;
+    *score = (current + (sign * RECENT_RANGE - current) / 4) as i8;
 }

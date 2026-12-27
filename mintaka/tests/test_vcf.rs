@@ -2,7 +2,7 @@
 mod test_vcf {
     use indoc::indoc;
     use mintaka::endgame_solver;
-    use mintaka::search_endgame::ThreatSearchKind;
+    use mintaka::search_endgame::EndgameSearchKind;
     use rusty_renju::board;
     use rusty_renju::notation::pos::{MaybePos, pos_unchecked};
     use std::sync::Arc;
@@ -16,7 +16,7 @@ mod test_vcf {
 
             let solution = endgame_solver::solve_endgame(
                 state,
-                ThreatSearchKind::VCF,
+                EndgameSearchKind::VCF,
                 None,
                 Arc::new(AtomicU32::new(0)),
                 Arc::new(AtomicBool::new(false)),

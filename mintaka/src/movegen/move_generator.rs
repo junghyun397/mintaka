@@ -1,7 +1,9 @@
 use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList, MainMoveEntry, MainMoveList};
-use crate::search_endgame::ThreatSearchKind;
+use crate::params;
+use crate::search_endgame::EndgameSearchKind;
+use crate::search_shape::{three_blocks, winning_three_four_response};
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
 use rusty_renju::bitfield::{Bitfield, build_imprint_mask_lut};
@@ -18,39 +20,32 @@ use rusty_renju::utils::empty::Empty;
 
 pub const TT_MOVE_SCORE: i16 = Score::MATE.value_i32() as i16 - 300;
 
-const KILLER_BONUS: i16 = 64;
-const TACTICAL_HISTORY_DIVISOR: i16 = 64;
-const RESPONSE_HISTORY_DIVISOR: i16 = 128;
-const QUIET_HISTORY_DIVISOR: i16 = 512;
 #[cfg(feature = "neural-eval")]
-const POLICY_HISTORY_DIVISOR: i16 = 128;
+const POLICY_WEIGHT: i16 = (params::ORDERING_UNIT / 32) as i16;
 
 pub fn three_four_responses<const R: RuleKind>(board: &Board<R>, threats: Bitfield) -> Option<Bitfield> {
-    let attacker = !board.player;
-    let attacks = &board.patterns.indexes[attacker];
-    let mut responses = threats | attacks.open_threes | attacks.fours()
+    let counters = threats.iter_hot_pos()
+        .filter_map(|attack| winning_three_four_response::<R, true>(board, attack))
+        .map(|defense| match board.player {
+            Color::Black => counter_four_responses::<R, { Color::Black }>(board, defense),
+            Color::White => counter_four_responses::<R, { Color::White }>(board, defense),
+        })
+        .reduce(|a, b| a | b)?;
+
+    let attacks = &board.patterns.indexes[!board.player];
+    let mut responses = counters | threats | attacks.open_threes | attacks.fours()
         | board.patterns.indexes[board.player].closed_fours;
 
-    let mut requires_defense = false;
-
     for threat in threats.iter_hot_pos() {
-        let pattern = board.patterns.field[attacker][threat.idx_usize()];
-        let direction = pattern.iter_closed_four_directions().next()?;
-        let defense = board.closed_four_response(attacker, threat, direction)?;
-
-        if requires_three_four_defense(board, threat, defense) {
-            requires_defense = true;
-
-            responses |= match board.player {
-                Color::Black => counter_four_responses::<R, { Color::Black }>(board, defense),
-                Color::White => counter_four_responses::<R, { Color::White }>(board, defense),
-            };
-        }
+        let pattern = board.patterns.field[!board.player][threat.idx_usize()];
 
         for direction in pattern.iter_three_directions() {
             let slice = board.slices.access_slice_unchecked(direction, threat);
             let index = slice.calculate_slice_idx(direction, threat);
-            let mut blocks = three_blocks::<R>(slice, attacker, index);
+            let mut blocks = match !board.player {
+                Color::Black => three_blocks::<R, { Color::Black }>(slice, index),
+                Color::White => three_blocks::<R, { Color::White }>(slice, index),
+            };
 
             while blocks != 0 {
                 let offset = blocks.trailing_zeros() as isize;
@@ -60,55 +55,7 @@ pub fn three_four_responses<const R: RuleKind>(board: &Board<R>, threats: Bitfie
         }
     }
 
-    requires_defense.then(|| responses & board.legal_field(board.player))
-}
-
-fn three_blocks<const R: RuleKind>(slice: &Slice, attacker: Color, index: usize) -> u16 {
-    let stones = slice.stones[attacker] | (1 << index);
-    let blockers = slice.stones[!attacker];
-    let maybe_forbidden = R == RuleKind::Renju && attacker == Color::Black;
-    let mut responses = 0;
-
-    for start in index.saturating_sub(4) .. index.min(slice.length as usize - 5) {
-        let window = 0b111111 << start;
-        let ends = 0b100001 << start;
-
-        if blockers & window != 0 || stones & ends != 0 || (stones & window).count_ones() != 3 {
-            continue;
-        }
-
-        if responses == 0 || maybe_forbidden {
-            responses |= window;
-        } else {
-            responses &= window;
-        }
-    }
-
-    responses & !stones
-}
-
-fn requires_three_four_defense<const R: RuleKind>(board: &Board<R>, attack: Pos, defense: Pos) -> bool {
-    let defender = board.player;
-    let check_black_followup = R == RuleKind::Renju && defender == Color::White;
-
-    if !check_black_followup && !board.patterns.field[defender][defense.idx_usize()].has_any_four() {
-        return true;
-    }
-
-    let mut after = board.pass();
-    after.set_mut::<()>(attack);
-
-    if after.patterns.field[defender][defense.idx_usize()].has_any_four() {
-        return false;
-    }
-
-    if !check_black_followup {
-        return true;
-    }
-
-    after.set_mut::<()>(defense);
-    let open_fours = after.patterns.indexes[Color::Black].open_fours;
-    !(open_fours & !after.patterns.candidate_forbidden_field).is_empty()
+    Some(responses & board.legal_field(board.player))
 }
 
 fn counter_four_responses<const R: RuleKind, const C: Color>(board: &Board<R>, defense: Pos) -> Bitfield {
@@ -161,7 +108,7 @@ static ENDGAME_MOVEGEN_IMPRINT_MASK_LUT: [Bitfield; pos::BOARD_SIZE] = build_imp
     0b100010001,
 ]);
 
-pub fn generate_full_endgame_moves<const R: RuleKind, const T: ThreatSearchKind>(
+pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind>(
     state: &GameState<R>,
 ) -> EndgameMoveList {
     let mut moves = EndgameMoveList::empty();
@@ -169,7 +116,7 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: ThreatSearchKind>
     let indexes = &state.board.patterns.indexes[state.board.player];
     let mut field = indexes.fours();
 
-    if T == ThreatSearchKind::VCT {
+    if T == EndgameSearchKind::VCT {
         field |= indexes.open_threes;
     }
 
@@ -180,7 +127,7 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: ThreatSearchKind>
     moves
 }
 
-pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, const FILTER: u8>(
+pub fn generate_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, const FILTER: u8>(
     state: &GameState<R>,
     recent_four: Pos,
 ) -> EndgameMoveList {
@@ -189,7 +136,7 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, cons
     let indexes = &state.board.patterns.indexes[state.board.player];
     let mut field = indexes.fours();
 
-    if T == ThreatSearchKind::VCT {
+    if T == EndgameSearchKind::VCT {
         field |= indexes.open_threes;
     }
 
@@ -211,6 +158,11 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: ThreatSearchKind, cons
     moves
 }
 
+pub fn is_quiet<const R: RuleKind>(board: &Board<R>, pos: Pos) -> bool {
+    !board.patterns.field[board.player][pos.idx_usize()].is_tactical()
+        && !board.patterns.field[!board.player][pos.idx_usize()].has_open_three()
+}
+
 pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     buffer: &mut MainMoveList,
     td: &mut ThreadData<R, impl ThreadType>,
@@ -218,22 +170,6 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     field: Bitfield,
     use_policy: bool,
 ) {
-    fn pattern_scores<const R: RuleKind, const ON_THREAT: bool>(
-        board: &Board<R>, pos: Pos, is_tactical: bool,
-        (history_score, continuation_bonus, threat_bonus): (i16, i16, i16),
-    ) -> (i16, i16) {
-        let divisor = if !is_tactical {
-            QUIET_HISTORY_DIVISOR
-        } else if ON_THREAT {
-            RESPONSE_HISTORY_DIVISOR
-        } else {
-            TACTICAL_HISTORY_DIVISOR
-        };
-
-        let score = pattern_ordering::score(board, pos) + history_score / divisor + continuation_bonus;
-        (score, threat_bonus)
-    }
-
     #[cfg(feature = "neural-eval")]
     let policy = use_policy.then(|| td.evaluator.policy(&state.board));
     #[cfg(not(feature = "neural-eval"))]
@@ -249,37 +185,26 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     for pos in field.iter_hot_pos() {
         let idx = pos.idx_usize();
         let player_pattern = player_patterns[idx];
-        let is_tactical = player_pattern.is_tactical();
 
-        let history_scores = if !ON_THREAT || player_pattern.has_closed_four() {
-            history.scores(pos, player_pattern, opponent_patterns[idx])
+        let (main_history, bonus_history) = if !ON_THREAT || player_pattern.has_closed_four() {
+            history.score(pos, player_pattern, opponent_patterns[idx])
         } else {
-            (0, 0, 0)
+            Default::default()
         };
 
         #[cfg(feature = "neural-eval")]
-        let (score, ordering_bonus) = if let Some(policy) = &policy {
-            let (history_score, continuation_bonus, threat_bonus) = history_scores;
-            let history_bonus = history_score / POLICY_HISTORY_DIVISOR + continuation_bonus + threat_bonus;
-            (3 * policy.score(pos) + history_bonus / 2, 0)
-        } else {
-            pattern_scores::<R, ON_THREAT>(&state.board, pos, is_tactical, history_scores)
-        };
+        let policy_score = policy.as_ref().map(|policy| POLICY_WEIGHT * policy.score(pos));
         #[cfg(not(feature = "neural-eval"))]
-        let (score, ordering_bonus) = pattern_scores::<R, ON_THREAT>(&state.board, pos, is_tactical, history_scores);
+        let policy_score: Option<i16> = None;
 
-        let killer_bonus = if killers.contains(&pos.into()) { KILLER_BONUS } else { 0 };
-
-        let lp_quiet = !ON_THREAT
-            && !is_tactical
-            && !opponent_patterns[idx].has_open_three();
+        let base = policy_score.unwrap_or_else(|| pattern_ordering::score(&state.board, pos));
+        let killer_bonus = if killers.contains(&pos.into()) { params::KILLER_BONUS } else { 0 };
 
         buffer.push(MainMoveEntry {
             pos,
-            score,
-            history_score: Some(history_scores.0),
-            ordering_bonus: ordering_bonus + killer_bonus,
-            lp_quiet,
+            ordering_score: base + bonus_history + killer_bonus,
+            history_score: main_history,
+            is_quiet: is_quiet(&state.board, pos),
         });
     }
 }

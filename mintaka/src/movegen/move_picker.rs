@@ -35,35 +35,32 @@ pub struct MovePicker<const R: RuleKind> {
     stage: MoveStage,
     moves_buffer: MainMoveList,
     tt_move: MaybePos,
-    skip_lp_quiets: bool,
+    leading_score: i16,
     use_policy: bool,
 }
 
 impl<const R: RuleKind> MovePicker<R> {
-    pub fn init_new(tt_move: MaybePos, threat_kind: Option<ThreatComplexKind>) -> Self {
+    pub fn init_new(tt_move: MaybePos, threat_kind: Option<ThreatComplexKind>, use_policy: bool) -> Self {
         Self {
             threat_kind,
             stage: MoveStage::TT,
             moves_buffer: MoveList::empty(),
             tt_move,
-            skip_lp_quiets: false,
-            use_policy: false,
+            leading_score: i16::MIN,
+            use_policy,
         }
     }
 
-    pub fn skip_lp_quiets(&mut self) {
-        self.skip_lp_quiets = true;
-        self.moves_buffer.retain(|entry| !entry.lp_quiet);
+    pub fn skip_quiets(&mut self) {
+        self.moves_buffer.retain(|entry| !entry.is_quiet);
     }
 
-    pub fn set_policy(&mut self, enabled: bool) {
-        self.use_policy = enabled
-            && self.threat_kind.is_none()
-            && cfg!(feature = "neural-eval")
+    pub fn update_score_gap(&mut self, score: i16) {
+        self.leading_score = self.leading_score.max(score);
     }
-
-    pub fn uses_policy(&self) -> bool {
-        self.use_policy
+    
+    pub fn score_gap(&self, score: i16) -> i32 {
+        i32::from(self.leading_score) - score as i32
     }
 
     pub fn next(
@@ -81,10 +78,9 @@ impl<const R: RuleKind> MovePicker<R> {
                     {
                         return Some(MainMoveEntry {
                             pos: tt_move,
-                            score: move_generator::TT_MOVE_SCORE,
-                            lp_quiet: false,
-                            history_score: None,
-                            ordering_bonus: 0,
+                            ordering_score: move_generator::TT_MOVE_SCORE,
+                            is_quiet: move_generator::is_quiet(&state.board, tt_move),
+                            history_score: 0,
                         });
                     }
                 }
@@ -99,10 +95,6 @@ impl<const R: RuleKind> MovePicker<R> {
                             & state.movegen_window.movegen_field;
 
                         move_generator::generate_moves::<_, false>(&mut self.moves_buffer, td, state, field, self.use_policy);
-                    }
-
-                    if self.skip_lp_quiets {
-                        self.moves_buffer.retain(|entry| !entry.lp_quiet);
                     }
 
                     self.stage = MoveStage::Moves;

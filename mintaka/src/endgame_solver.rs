@@ -8,7 +8,7 @@ use crate::protocol::response::NullResponseSender;
 use crate::protocol::time::TimeUnit;
 use crate::protocol::timer::Timer;
 use crate::search_endgame;
-use crate::search_endgame::ThreatSearchKind;
+use crate::search_endgame::EndgameSearchKind;
 use crate::thread_data::ThreadData;
 use crate::thread_type::MainThread;
 use crate::time_manager::TimeManager;
@@ -29,13 +29,13 @@ pub struct EndgameSolution {
 
 pub fn solve_endgame<const R: RuleKind>(
     mut state: GameState<R>,
-    threat_kind: ThreatSearchKind,
+    search_kind: EndgameSearchKind,
     depth_limit: Option<Depth>,
     global_counter_1k: Arc<AtomicU32>,
     aborted: Arc<AtomicBool>,
 ) -> EndgameSolution {
     let config = Config {
-        draw_condition: None,
+        draw_in: None,
         max_depth: None,
         max_quiescence_depth: depth_limit,
         tt_size: ByteSize::from_mib(1),
@@ -66,10 +66,10 @@ pub fn solve_endgame<const R: RuleKind>(
         &global_counter_1k,
     );
     
-    let sequence = match threat_kind {
-        ThreatSearchKind::VCF => search_endgame::endgame_proof::<R, { ThreatSearchKind::VCF }>(&mut td, &mut state),
-        ThreatSearchKind::VCT => search_endgame::endgame_proof::<R, { ThreatSearchKind::VCT }>(&mut td, &mut state),
-        ThreatSearchKind::Forced => unimplemented!(),
+    let sequence = match search_kind {
+        EndgameSearchKind::VCF => search_endgame::endgame_proof::<R, { EndgameSearchKind::VCF }>(&mut td, &mut state),
+        EndgameSearchKind::VCT => search_endgame::endgame_proof::<R, { EndgameSearchKind::VCT }>(&mut td, &mut state),
+        EndgameSearchKind::Forced => unimplemented!(),
     };
     
     let elapsed = start_time.elapsed();

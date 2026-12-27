@@ -5,10 +5,9 @@ use rusty_renju::utils::empty::Empty;
 #[derive(Debug, Copy, Clone)]
 pub struct MainMoveEntry {
     pub pos: Pos,
-    pub score: i16,
-    pub history_score: Option<i16>,
-    pub ordering_bonus: i16,
-    pub lp_quiet: bool,
+    pub ordering_score: i16,
+    pub history_score: i16,
+    pub is_quiet: bool,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -23,7 +22,7 @@ pub trait MoveEntry: Copy {
 
 impl MoveEntry for MainMoveEntry {
     fn ordering_score(&self) -> i16 {
-        self.score.saturating_add(self.ordering_bonus)
+        self.ordering_score
     }
 }
 
