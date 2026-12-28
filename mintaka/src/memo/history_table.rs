@@ -110,7 +110,7 @@ impl HistoryTable {
     pub fn increase_age(&mut self) {
         fn age_scores(scores: &mut [i8]) {
             for score in scores {
-                *score = (i16::from(*score) * 3 / 4) as i8;
+                *score = (*score as i16 * 3 / 4) as i8;
             }
         }
 
@@ -132,17 +132,13 @@ impl HistoryTable {
 impl HistoryView<'_> {
     #[inline]
     pub fn score(&self, pos: Pos, attack: Pattern, defense: Pattern) -> (i16, i16) {
-        let idx = pos.idx_usize();
-        let entry = &self.main[idx];
+        let entry = &self.main[pos.idx_usize()];
         let main = entry.quiet_three_four[quiet_three_four_index(attack)];
-        let threat = entry.threats[threat_index(defense)][threat_index(attack)];
+        let threat = entry.threats[threat_index(defense)][threat_index(attack)] as i16;
 
-        let last = i16::from(self.continuation_last[idx]);
-        let previous = i16::from(self.continuation_previous[idx]);
-
-        let continuation = 2 * last + previous;
-        let recent = 3 * i16::from(threat) / 4;
-        let bonus = (main / MAIN_DIVISOR + continuation + recent) / 2;
+        let continuation = 2 * self.continuation_last[pos.idx_usize()] as i16
+            + self.continuation_previous[pos.idx_usize()] as i16;
+        let bonus = (main / MAIN_DIVISOR + continuation + (3 * threat / 4)) / 2;
 
         (main, bonus)
     }
@@ -214,13 +210,13 @@ fn threat_index(pattern: Pattern) -> usize {
 
 fn update_gravity_score(score: &mut i16, bonus: i32) {
     let bonus = bonus.clamp(-MAX_HISTORY_SCORE, MAX_HISTORY_SCORE);
-    let current = i32::from(*score);
+    let current = *score as i32;
 
     *score = (current + bonus - current * bonus.abs() / MAX_HISTORY_SCORE) as i16;
 }
 
 fn update_recent_score(score: &mut i8, sign: i32) {
-    let current = i32::from(*score);
+    let current = *score as i32;
 
     *score = (current + (sign * RECENT_RANGE - current) / 4) as i8;
 }

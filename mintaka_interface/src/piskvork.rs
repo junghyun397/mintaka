@@ -216,7 +216,7 @@ fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
             Message::Status(status_command) => {
                 match status_command {
                     StatusCommand::Forbid => {
-                        let positions = (game_agent.state().board.player == Color::Black).then(||
+                        let positions = game_agent.state().board.is_player_renju_black().then(||
                             game_agent.state().board.patterns.forbidden_field.iter_hot_pos().collect()
                         );
 
@@ -502,26 +502,17 @@ fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
 }
 
 fn alternative_resign_move<const R: RuleKind>(board: &Board<R>) -> Pos {
-    match (R, board.player) {
-        (RuleKind::Renju, Color::Black) => {
-            board.patterns.forbidden_field.iter_hot_pos()
-                .find(|&pos|
-                    board.patterns.five_pos[Color::White].contains(&pos.into())
-                ).or_else(||
-                    board.patterns.five_pos[Color::White].into_iter().find_map(MaybePos::ok)
-                ).or_else(||
-                    board.hot_field.first_pos()
-                ).unwrap_or(pos::CENTER)
-        }
-        (_, color) => {
-            board.patterns.five_pos[color].map(MaybePos::ok).into_iter().flatten().next()
-                .or_else(||
-                    board.hot_field.first_pos()
-                )
-                .unwrap_or(pos::CENTER)
-        }
-    }
+    let resign_move = if board.is_player_renju_black() {
+        let white_fives = board.patterns.five_pos[Color::White];
 
+        board.patterns.forbidden_field.iter_hot_pos()
+            .find(|&pos| white_fives.contains(&pos.into()))
+            .or_else(|| white_fives.into_iter().find_map(MaybePos::ok))
+    } else {
+        board.patterns.five_pos[board.player].into_iter().find_map(MaybePos::ok)
+    };
+
+    resign_move.or_else(|| board.hot_field.first_pos()).unwrap_or(pos::CENTER)
 }
 
 struct Presets;

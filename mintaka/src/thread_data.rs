@@ -131,7 +131,7 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         tid: u32,
         search_objective: SearchObjective,
         config: Config,
-        board: &Board<R>,
+        _board: &Board<R>,
         tt: TTView<'a>,
         lmr_table: &'a LmrTable,
         ht: impl Into<Box<HistoryTable>>,
@@ -148,7 +148,7 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             #[cfg(feature = "neural-eval")]
             evaluator: Evaluator::new(),
             #[cfg(not(feature = "neural-eval"))]
-            evaluator: Evaluator::new(board),
+            evaluator: Evaluator::new(_board),
             ht: ht.into(),
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
             recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
@@ -163,10 +163,6 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             selective_depth: Depth::ZERO,
             ply: 0,
         }
-    }
-
-    pub fn should_check_limit(&self) -> bool {
-        self.batch_counter.buffer_zero()
     }
 
     pub fn clear_root_moves(&mut self) {
@@ -193,10 +189,20 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
         }
     }
 
-    pub fn search_limit_exceeded(&self) -> bool {
-        self.thread_type
-            .time_manager()
-            .is_hard_limit_reached(&self.batch_counter)
+    pub fn check_search_limit(&self) {
+        if TH::IS_MAIN 
+            && self.thread_type
+                .time_manager()
+                .is_hard_limit_reached(&self.batch_counter) 
+        {
+            self.set_aborted();
+        }
+    }
+
+    pub fn check_search_limit_conditional(&self) {
+        if self.batch_counter.buffer_zero() {
+            self.check_search_limit();
+        }
     }
 
     pub fn set_aborted(&self) {

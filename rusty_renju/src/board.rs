@@ -101,10 +101,16 @@ impl<const R: RuleKind> Board<R> {
     }
 
     pub fn is_legal_move(&self, pos: Pos) -> bool {
-        match (R, self.player) {
-            (RuleKind::Renju, Color::Black) => self.is_pos_empty(pos) && !self.patterns.is_forbidden(pos),
-            _ => self.is_pos_empty(pos)
-        }
+        self.is_pos_empty(pos)
+            && (!self.is_player_renju_black() || !self.patterns.is_forbidden(pos))
+    }
+
+    pub fn is_player_renju_black(&self) -> bool {
+        R == RuleKind::Renju && self.player == Color::Black
+    }
+
+    pub fn is_opponent_renju_black(&self) -> bool {
+        R == RuleKind::Renju && self.player != Color::Black
     }
 
     pub fn legal_field(&self, color: Color) -> Bitfield {
@@ -567,7 +573,7 @@ impl<const R: RuleKind> Board<R> {
                 continue;
             }
 
-            self.add_four_extensions::<{ Color::Black }>(pos, direction, &mut overrides.bitfield);
+            self.add_four_extensions(Color::Black, pos, direction, &mut overrides.bitfield);
         }
 
         overrides.bitfield.set(next_pos);
@@ -575,11 +581,11 @@ impl<const R: RuleKind> Board<R> {
         overrides
     }
 
-    pub fn add_four_extensions<const C: Color>(&self, pos: Pos, direction: Direction, field: &mut Bitfield) {
-        let (stones, blocks) = self.slices.calculate_window::<11>(C, direction, pos);
+    pub fn add_four_extensions(&self, color: Color, pos: Pos, direction: Direction, field: &mut Bitfield) {
+        let (stones, blocks) = self.slices.calculate_window::<11>(color, direction, pos);
         let stones = stones | 0b100000;
 
-        let mask = match (R, C) {
+        let mask = match (R, color) {
             (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) => 0b1111111,
             (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) => 0b0111110,
         };

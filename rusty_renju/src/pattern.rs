@@ -26,7 +26,7 @@ pub const POTENTIAL_FOUR :u8            = 0b0000_0010;
 
 pub const FIVE: u8                      = 0b0000_0001;
 
-pub const LOWER_THREAT: u8              = 0b1111_0000;
+pub const LOWER_THREAT: u8              = ANY_FOUR | OPEN_THREE;
 
 pub const PATTERN_SIZE: usize = 256;
 
@@ -78,7 +78,7 @@ impl Pattern {
     }
 
     pub fn is_tactical(&self) -> bool {
-        self.has::<{ OPEN_THREE | ANY_FOUR }>()
+        self.has::<{ LOWER_THREAT }>()
     }
 
     pub fn has_closed_four(&self) -> bool {
@@ -250,12 +250,10 @@ impl<const R: RuleKind> Patterns<R> {
     }
 
     pub fn effective_fork_four_field(&self, color: Color) -> Bitfield {
-        let index = &self.indexes[color];
-
         if R == RuleKind::Renju && color == Color::Black {
-            index.open_fours & !self.forbidden_field
+            self.indexes[color].open_fours & !self.forbidden_field
         } else {
-            index.open_fours | index.double_fours
+            self.indexes[color].open_fours | self.indexes[color].double_fours
         }
     }
 

@@ -1,6 +1,6 @@
 use crate::notation::color::Color;
 use crate::notation::direction::Direction;
-use crate::notation::pos::Pos;
+use crate::notation::pos::{MaybePos, Pos};
 use crate::notation::rule::RuleKind;
 use crate::slice::{Slice, Slices};
 use crate::const_for;
@@ -53,6 +53,21 @@ impl Slices {
         let offset = index as isize + five_slice_idx as isize - 5;
 
         Some(slice.start_pos.directional_offset_unchecked(direction, offset))
+    }
+
+    pub fn four_responses<const R: RuleKind>(&self, color: Color, pos: Pos, direction: Direction) -> [MaybePos; 2] {
+        let (stones, blocks) = self.calculate_window::<11>(color, direction, pos);
+        let fives = match_five_positions::<R>(stones | 0b100000, blocks, color);
+        let remaining = fives ^ fives.isolate_lowest_one();
+
+        let response = |matches: u32| {
+            let offset = matches.lowest_one().unwrap_or(5) as isize - 5;
+            let target = pos.directional_offset_unchecked(direction, offset);
+            
+            if matches != 0 { target.into() } else { MaybePos::NONE }
+        };
+
+        [response(fives), response(remaining)]
     }
 }
 

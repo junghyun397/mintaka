@@ -19,7 +19,7 @@ pub const TT_MOVE_SCORE: i16 = Score::MATE.value_i32() as i16 - 300;
 #[cfg(feature = "neural-eval")]
 const POLICY_WEIGHT: i16 = (params::ORDERING_UNIT / 32) as i16;
 
-pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
+pub fn generate_moves<const R: RuleKind>(
     buffer: &mut MainMoveList,
     td: &mut ThreadData<R, impl ThreadType>,
     state: &GameState<R>,
@@ -36,13 +36,11 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
 
     for pos in field.iter_hot_pos() {
         let idx = pos.idx_usize();
-        let player_pattern = state.board.patterns.field[state.board.player][idx];
-
-        let (main_history, bonus_history) = if !ON_THREAT || player_pattern.has_closed_four() {
-            history.score(pos, player_pattern, state.board.patterns.field[!state.board.player][idx])
-        } else {
-            Default::default()
-        };
+        let (main_history, bonus_history) = history.score(
+            pos,
+            state.board.patterns.field[state.board.player][idx],
+            state.board.patterns.field[!state.board.player][idx]
+        );
 
         #[cfg(feature = "neural-eval")]
         let policy_score = policy.as_ref().map(|policy| POLICY_WEIGHT * policy.score(pos));
@@ -61,13 +59,26 @@ pub fn generate_moves<const R: RuleKind, const ON_THREAT: bool>(
     }
 }
 
+pub fn generate_fork_four_responses<const R: RuleKind>(board: &Board<R>, threats: Bitfield) -> Bitfield {
+    let mut blocks = threats | board.patterns.indexes[!board.player].fours();
+
+    for attack in threats.iter_hot_pos() {
+        if let Some(responses) = search_statics::find_fork_four_responses(board, attack) {
+            blocks &= responses;
+
+            if blocks.is_empty() {
+                break;
+            }
+        }
+    }
+
+    (blocks | board.patterns.indexes[board.player].closed_fours) & board.legal_field(board.player)
+}
+
 pub fn generate_three_four_responses<const R: RuleKind>(board: &Board<R>, three_fours: Bitfield) -> Option<Bitfield> {
     let counters = three_fours.iter_hot_pos()
-        .filter_map(|attack| search_statics::find_three_four_response::<R, true>(board, attack))
-        .map(|defense| match board.player {
-            Color::Black => search_statics::find_counter_four_responses::<R, { Color::Black }>(board, defense),
-            Color::White => search_statics::find_counter_four_responses::<R, { Color::White }>(board, defense),
-        })
+        .filter_map(|three_four_pos| search_statics::find_three_four_response::<R, true>(board, three_four_pos))
+        .map(|defense| search_statics::find_four_extensions_from(board, board.player, defense))
         .reduce(|a, b| a | b)?;
 
     let mut responses = counters | three_fours

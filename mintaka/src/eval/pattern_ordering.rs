@@ -24,8 +24,7 @@ pub fn score<const R: RuleKind>(board: &Board<R>, pos: Pos) -> i16 {
         keys[Color::Black] = 0;
     }
 
-    let edge_distance = pos::CENTER_ROW_COL - pos::CENTER.distance(pos);
-    let penalty = EDGE_PENALTY * i16::from(EDGE_MARGIN.saturating_sub(edge_distance));
+    let penalty = EDGE_PENALTY * EDGE_MARGIN.saturating_sub(pos::CENTER_ROW_COL - pos::CENTER.distance(pos)) as i16;
 
     ATTACK_LUT[keys[board.player]] + DEFENSE_LUT[keys[!board.player]] - penalty
 }

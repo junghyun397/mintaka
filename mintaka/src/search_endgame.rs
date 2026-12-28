@@ -189,12 +189,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     let ply = context.stand_pat_ply + vcf_ply;
     pv.clear();
 
-    if TH::IS_MAIN
-        && td.should_check_limit()
-        && td.search_limit_exceeded()
-    {
-        td.set_aborted();
-    }
+    td.check_search_limit_conditional();
 
     if td.is_aborted() {
         return Pf::abort();
@@ -387,12 +382,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         let mut plied_moves = Bitfield::ZERO_FILLED;
 
         while let Some(EndgameMoveEntry { pos: four_pos, .. }) = moves.consume_best() {
-            if TH::IS_MAIN
-                && td.should_check_limit()
-                && td.search_limit_exceeded()
-            {
-                td.set_aborted();
-            }
+            td.check_search_limit_conditional();
 
             if td.is_aborted() {
                 return Pf::abort();
