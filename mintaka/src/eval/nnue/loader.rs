@@ -16,7 +16,7 @@ struct ModelPack {
     model: Model,
 }
 
-assert_struct_sizes!(ModelPack, size=370192, align=4);
+assert_struct_sizes!(ModelPack, size=371008, align=4);
 
 type PackBytes = [u8; size_of::<ModelPack>()];
 
@@ -41,7 +41,7 @@ pub fn reference<const R: RuleKind>() -> (&'static Model, &'static Embedding) {
 
     let pack = unsafe { &*bytes.as_ptr().cast::<ModelPack>() };
 
-    assert_eq!(&pack.header.magic, b"MNKMD001");
+    assert_eq!(&pack.header.magic, b"MNKMD002");
     assert_eq!(pack.header.rule, R as u32);
 
     (&pack.model, &pack.embedding)

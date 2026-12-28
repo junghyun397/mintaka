@@ -1,9 +1,10 @@
 use super::embedding::{FeatureSum, LocalFeature};
-use super::intrinsics::dot;
+use super::intrinsics::{ProjectionWeights, dot, project};
 use super::segment::{SEGMENT_SIZE, SegmentFeature, SegmentSum};
 use rusty_renju::notation::color::{Color, ColorContainer};
 use rusty_renju::notation::score::Score;
 use std::simd::Simd;
+use std::simd::cmp::SimdOrd;
 use std::simd::num::SimdInt;
 
 pub const EMBEDDING_SIZE: usize = 32;
@@ -22,7 +23,7 @@ const POLICY_DIVISOR: i32 = LOCAL_SCALE * WEIGHT_SCALE * SEGMENT_DIVISOR / POLIC
 const VALUE_SCALE: i32 = LOCAL_SCALE * WEIGHT_SCALE;
 
 pub type Context = [u8; HIDDEN_SIZE];
-pub type PolicyBias = [i32; POLICY_HIDDEN_SIZE];
+pub type PolicyBias = Simd<i32, POLICY_HIDDEN_SIZE>;
 
 #[inline]
 fn activate<const DIVISOR: i32>(sum: i32) -> i32 {
@@ -86,35 +87,29 @@ impl ValueHead {
 
 #[repr(C)]
 pub struct PolicyHead {
-    hidden_weights: [PolicyWeights; POLICY_HIDDEN_SIZE],
-    hidden_bias: [i32; POLICY_HIDDEN_SIZE],
-    output_weights: [i8; POLICY_HIDDEN_SIZE],
-}
-
-#[repr(C)]
-struct PolicyWeights {
-    local: [i8; EMBEDDING_SIZE],
-    segments: [i8; SEGMENT_SIZE],
-    context: [i8; HIDDEN_SIZE],
+    local: ProjectionWeights,
+    context: ProjectionWeights,
+    segments: [[i32; POLICY_HIDDEN_SIZE]; SEGMENT_SIZE],
+    bias: [i32; POLICY_HIDDEN_SIZE],
+    output: [i32; POLICY_HIDDEN_SIZE],
 }
 
 impl PolicyHead {
     pub fn prepare_bias(&self, context: &Context) -> PolicyBias {
-        std::array::from_fn(|i| {
-            dot(context, &self.hidden_weights[i].context) + self.hidden_bias[i]
-        })
+        project(context, &self.context) + Simd::from_array(self.bias)
     }
 
+    #[inline]
     pub fn score(&self, local: &LocalFeature, segments: SegmentFeature, bias: &PolicyBias) -> i16 {
-        let mut score = 0;
-        let input = segments.cast::<i32>();
+        let mut sum = (*bias + project(local.as_array(), &self.local)) * Simd::splat(SEGMENT_DIVISOR);
 
-        for (i, weights) in self.hidden_weights.iter().enumerate() {
-            let lines = (input * Simd::from_array(weights.segments).cast()).reduce_sum();
-            let sum = (bias[i] + dot(local.as_array(), &weights.local)) * SEGMENT_DIVISOR + lines;
-
-            score += activate::<POLICY_DIVISOR>(sum) * i32::from(self.output_weights[i]);
+        for (&input, &weights) in segments.as_array().iter().zip(&self.segments) {
+            sum += Simd::splat(input as i32) * Simd::from_array(weights);
         }
+
+        let rounded = (sum + Simd::splat(POLICY_DIVISOR / 2)) >> POLICY_DIVISOR.ilog2() as i32;
+        let hidden = rounded.simd_clamp(Simd::splat(0), Simd::splat(ACTIVATION_MAX));
+        let score = (hidden * Simd::from_array(self.output)).reduce_sum();
 
         (score / POLICY_SCALE) as i16
     }

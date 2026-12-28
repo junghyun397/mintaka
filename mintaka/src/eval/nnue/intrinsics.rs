@@ -1,7 +1,7 @@
-use super::model::EMBEDDING_SIZE;
-use super::segment::{SEGMENT_SIZE, SegmentSum};
+use std::simd::Simd;
 
-pub type ProjectionWeights = [[[i8; 4]; SEGMENT_SIZE]; EMBEDDING_SIZE / 4];
+pub type ProjectionWeights = [[[i8; 4]; 16]; 8];
+pub type ProjectionSum = Simd<i32, 16>;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512vnni"))]
 #[inline]
@@ -36,7 +36,6 @@ pub fn dot(input: &[u8; 32], weights: &[i8; 32]) -> i32 {
 #[inline]
 pub fn dot(input: &[u8; 32], weights: &[i8; 32]) -> i32 {
     use std::simd::num::{SimdInt, SimdUint};
-    use std::simd::Simd;
 
     let x = Simd::from_array(*input).cast::<i32>();
     let w = Simd::from_array(*weights).cast::<i32>();
@@ -45,7 +44,7 @@ pub fn dot(input: &[u8; 32], weights: &[i8; 32]) -> i32 {
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512vnni"))]
 #[inline]
-pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
+pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> ProjectionSum {
     use std::arch::x86_64::*;
 
     unsafe {
@@ -61,9 +60,8 @@ pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
 
 #[cfg(all(target_arch = "aarch64", target_feature = "dotprod"))]
 #[inline]
-pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
+pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> ProjectionSum {
     use std::arch::aarch64::*;
-    use std::simd::Simd;
 
     unsafe {
         let mut sums = [vdupq_n_s32(0); 4];
@@ -76,7 +74,7 @@ pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
         }
 
         let lanes = sums.map(|sum| Simd::<i32, 4>::from(sum).to_array());
-        SegmentSum::from_slice(lanes.as_flattened())
+        ProjectionSum::from_slice(lanes.as_flattened())
     }
 }
 
@@ -85,9 +83,8 @@ pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
     all(target_arch = "aarch64", target_feature = "dotprod")
 )))]
 #[inline]
-pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
+pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> ProjectionSum {
     use std::simd::num::{SimdInt, SimdUint};
-    use std::simd::Simd;
 
     #[inline]
     fn pairwise_sum<const N: usize>(lanes: &[i32]) -> Simd<i32, N> {
@@ -99,7 +96,7 @@ pub fn project(input: &[u8; 32], weights: &ProjectionWeights) -> SegmentSum {
 
     let mut sums = Simd::<i32, 64>::splat(0);
     for (&bytes, block) in input.as_chunks::<4>().0.iter().zip(weights) {
-        let x = Simd::<u8, 64>::from_slice([bytes; SEGMENT_SIZE].as_flattened());
+        let x = Simd::<u8, 64>::from_slice([bytes; 16].as_flattened());
         let w = Simd::<i8, 64>::from_slice(block.as_flattened());
         sums += x.cast::<i32>() * w.cast::<i32>();
     }
