@@ -101,7 +101,7 @@ impl HistoryTable {
         let bonus = (params::HT_BONUS_MUL * depth * depth).to_i32();
 
         update_gravity_score(&mut entry.quiet_three_four[quiet_three_four_index(attack)], sign * bonus);
-        update_recent_score(&mut entry.threats[threat_index(defense)][threat_index(attack)], sign);
+        update_recent_score(&mut entry.threats[threat_index(defense)][threat_index(attack)], sign, 4);
 
         self.continuation_last[board.player].update(last, pos, sign);
         self.continuation_previous[board.player].update(previous, pos, sign);
@@ -181,7 +181,7 @@ impl ContinuationHistory {
 
     fn update(&mut self, anchor: MaybePos, pos: Pos, sign: i32) {
         if let Some(anchor) = anchor.ok() {
-            update_recent_score(&mut self.rows[anchor.idx_usize()][pos.idx_usize()], sign);
+            update_recent_score(&mut self.rows[anchor.idx_usize()][pos.idx_usize()], sign, 5);
         }
     }
 }
@@ -215,8 +215,8 @@ fn update_gravity_score(score: &mut i16, bonus: i32) {
     *score = (current + bonus - current * bonus.abs() / MAX_HISTORY_SCORE) as i16;
 }
 
-fn update_recent_score(score: &mut i8, sign: i32) {
+fn update_recent_score(score: &mut i8, sign: i32, div: i32) {
     let current = *score as i32;
 
-    *score = (current + (sign * RECENT_RANGE - current) / 4) as i8;
+    *score = (current + (sign * RECENT_RANGE - current) / div) as i8;
 }

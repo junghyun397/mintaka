@@ -43,8 +43,6 @@ pub const LMR_DIV: f64 = parse_int!("lmr_div", i32, 9 * Depth::SCALE / 5) as f64
 pub const LMR_STEP: Depth = depth_param!("lmr_step", 7 / 8);
 pub const LMR_BAD_HISTORY: i16 = parse_int!("lmr_bad_history", i16, (-HISTORY_RANGE / 4) as i16);
 
-pub const LMP_GAP: i32 = parse_int!("lmp_gap", i32, 2 * ORDERING_UNIT);
-
 pub const FP_BASE: i32 = parse_int!("fp_base", i32, 100);
 pub const FP_MUL: i32 = parse_int!("fp_mul", i32, 32);
 
@@ -52,6 +50,3 @@ pub const RFP_MAX_DEPTH: Depth = depth_param!("rfp_max_depth", 8);
 pub const RFP_BASE: i32 = parse_int!("rfp_base", i32, 48);
 pub const RFP_MUL: i32 = parse_int!("rfp_mul", i32, 64);
 pub const RFP_CUT_DEPTH: Depth = depth_param!("rfp_cut_depth", 3);
-
-pub const RAZORING_MAX_DEPTH: Depth = depth_param!("razoring_max_depth", 2);
-pub const RAZORING_MUL: i32 = parse_int!("razoring_mul", i32, 160);
