@@ -124,66 +124,6 @@ fn increase_closed_four(mut copied: u128, mask: u128) -> u128 {
     copied                               // 0 0 0 | 1 0 0 | 1 1 0
 }
 
-pub fn five_in_a_row_idx(stones: u16) -> Option<u32> {
-    calculate_five_in_a_rows(stones).lowest_one()
-}
-
-fn calculate_five_in_a_rows(stones: u16) -> u16 {
-    stones
-        & (stones >> 1)
-        & (stones >> 2)
-        & (stones >> 3)
-        & (stones >> 4)
-}
-
-pub fn contains_five_in_a_row(stones: u16) -> bool {
-    calculate_five_in_a_rows(stones) != 0
-}
-
-#[inline(always)]
-pub(crate) fn match_five_positions<const R: RuleKind>(stones: u32, blocks: u32, color: Color) -> u32 {
-    let window_mask = match (R, color) {
-        (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) => !(stones | (stones >> 6)) & 0b11111,
-        (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) => 0b11111,
-    };
-
-    let shifted = stones >> 1;
-    let two = shifted & (shifted >> 1);
-    let three = two & (shifted >> 2);
-    let four = two & (two >> 2);
-
-    let matches = (((four >> 1) & window_mask) << 1)    // .OOOO
-        | ((shifted & (three >> 2) & window_mask) << 2) // O.OOO
-        | ((two & (two >> 3) & window_mask) << 3)       // OO.OO
-        | ((three & (shifted >> 4) & window_mask) << 4) // OOO.O
-        | ((four & window_mask) << 5);                  // OOOO.
-
-    matches & !(stones | blocks)
-}
-
-#[inline(always)]
-pub fn match_overline_positions(stones: u16, blocks: u16) -> u16 {
-    let two = stones & (stones >> 1);
-    let three = two & (stones >> 2);
-    let four = two & (two >> 2);
-
-    let matches = ((stones & (four >> 2)) << 1)         // O.OOOO
-        | ((two & (three >> 3)) << 2)                   // OO.OOO
-        | ((three & (two >> 4)) << 3)                   // OOO.OO
-        | ((four & (stones >> 5)) << 4);                // OOOO.O
-
-    matches & !(stones | blocks)
-}
-
-pub fn contains_overline(stones: u16) -> bool {
-    (stones
-        & (stones >> 1)
-        & (stones >> 2)
-        & (stones >> 3)
-        & (stones >> 4)
-        & (stones >> 5)) != 0
-}
-
 const VECTOR_MATCH_LUT_SIZE: usize = u16::MAX as usize + 1;
 
 // attempted 3^8 + 1 lookup table using base-3 and nibble-based indexing,

@@ -18,5 +18,6 @@ pub mod board_utils;
 pub mod pattern_index;
 pub mod hash_key;
 mod hash_table;
+pub mod slice_statics;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

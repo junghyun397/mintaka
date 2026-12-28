@@ -4,10 +4,10 @@ use crate::notation::color::{Color, ColorContainer};
 use crate::notation::direction::{Direction, DirectionContainer};
 use crate::notation::pos::{MaybePos, Pos};
 use crate::notation::rule::RuleKind;
-use crate::pattern::{CLOSED_FOUR_SINGLE, Patterns};
+use crate::pattern::Patterns;
 use crate::pattern_index::PatternIndex;
 use crate::slice::{Slice, Slices};
-use crate::{pattern, slice_pattern};
+use crate::{pattern, slice_pattern, slice_statics};
 use crate::utils::empty::Empty;
 use std::hash::{Hash, Hasher};
 #[cfg(feature = "typeshare")]
@@ -206,7 +206,7 @@ impl<const R: RuleKind> Board<R> {
     pub fn batch_set_each_color_mut(&mut self, stones: ColorContainer<Bitfield>, player: Color) {
         let mut hash_player = self.player;
 
-        for color in Color::ALL.into_iter() {
+        for color in Color::ALL {
             for pos in stones[color].iter_hot_pos() {
                 self.slices.set(color, pos);
                 self.add_stone(color, pos);
@@ -390,7 +390,7 @@ impl<const R: RuleKind> Board<R> {
     }
 
     fn validate_five(&mut self) {
-        for color in Color::ALL.into_iter() {
+        for color in Color::ALL {
             let [lo_five, hi_five] = self.patterns.five_pos[color];
 
             if hi_five.ok().is_none_or(|five|
@@ -416,7 +416,7 @@ impl<const R: RuleKind> Board<R> {
             for overline_pos in self.patterns.candidate_overline_field.clone().iter_hot_pos() {
                 if !self.slices.simulate_set_slices(Color::Black, overline_pos)
                     .into_iter()
-                    .any(slice_pattern::contains_overline)
+                    .any(slice_statics::contains_overline)
                 {
                     self.patterns.candidate_overline_field.unset(overline_pos);
                 }
@@ -567,30 +567,7 @@ impl<const R: RuleKind> Board<R> {
                 continue;
             }
 
-            let (stones, blocks) = self.slices.calculate_window::<11>(Color::Black, direction, pos);
-            let stones = stones | 0b100000;
-
-            for shift in 0 .. 5 {
-                if (blocks >> shift) & 0b0111110 != 0 {
-                    continue;
-                }
-
-                let offsets = match (stones >> shift) & 0b1111111 {
-                    /* !..OOO! */ 0b0111000 => [1, 2],
-                    /* !.O.OO! */ 0b0110100 => [1, 3],
-                    /* !.OO.O! */ 0b0101100 => [1, 4],
-                    /* !.OOO.! */ 0b0011100 => [1, 5],
-                    /* !O..OO! */ 0b0110010 => [2, 3],
-                    /* !O.O.O! */ 0b0101010 => [2, 4],
-                    /* !O.OO.! */ 0b0011010 => [2, 5],
-                    /* !OO..O! */ 0b0100110 => [3, 4],
-                    /* !OO.O.! */ 0b0010110 => [3, 5],
-                    /* !OOO..! */ 0b0001110 => [4, 5],
-                    _ => continue
-                };
-
-                overrides.set_with_directional_offsets(pos, direction, offsets.map(|offset| offset + shift - 5));
-            }
+            self.add_four_extensions::<{ Color::Black }>(pos, direction, &mut overrides.bitfield);
         }
 
         overrides.bitfield.set(next_pos);
@@ -598,14 +575,38 @@ impl<const R: RuleKind> Board<R> {
         overrides
     }
 
-    pub fn closed_four_response(&self, color: Color, pos: Pos, direction: Direction) -> Option<Pos> {
-        debug_assert!(self.patterns.field[color][pos.idx_usize()].has_at::<CLOSED_FOUR_SINGLE>(direction));
+    pub fn add_four_extensions<const C: Color>(&self, pos: Pos, direction: Direction, field: &mut Bitfield) {
+        let (stones, blocks) = self.slices.calculate_window::<11>(C, direction, pos);
+        let stones = stones | 0b100000;
 
-        let (stones, blocks) = self.slices.calculate_window::<11>(color, direction, pos);
+        let mask = match (R, C) {
+            (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) => 0b1111111,
+            (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) => 0b0111110,
+        };
 
-        let five_idx = slice_pattern::match_five_positions::<R>(stones | 0b100000, blocks, color).lowest_one()?;
+        for shift in 0 .. 5 {
+            if (blocks >> shift) & 0b0111110 != 0 {
+                continue;
+            }
 
-        Some(pos.directional_offset_unchecked(direction, five_idx as isize - 5))
+            let offsets = match (stones >> shift) & mask {
+                /* !..OOO! */ 0b0111000 => [1, 2],
+                /* !.O.OO! */ 0b0110100 => [1, 3],
+                /* !.OO.O! */ 0b0101100 => [1, 4],
+                /* !.OOO.! */ 0b0011100 => [1, 5],
+                /* !O..OO! */ 0b0110010 => [2, 3],
+                /* !O.O.O! */ 0b0101010 => [2, 4],
+                /* !O.OO.! */ 0b0011010 => [2, 5],
+                /* !OO..O! */ 0b0100110 => [3, 4],
+                /* !OO.O.! */ 0b0010110 => [3, 5],
+                /* !OOO..! */ 0b0001110 => [4, 5],
+                _ => continue
+            };
+
+            for offset in offsets {
+                field.set(pos.directional_offset_unchecked(direction, offset + shift - 5));
+            }
+        }
     }
 }
 
@@ -742,11 +743,5 @@ impl SetOverrides {
         bitfield.set(root);
 
         Self { bitfield }
-    }
-
-    fn set_with_directional_offsets<const N: usize>(&mut self, pos: Pos, direction: Direction, offsets: [isize; N]) {
-        for offset in offsets {
-            self.bitfield.set(pos.directional_offset_unchecked(direction, offset));
-        }
     }
 }

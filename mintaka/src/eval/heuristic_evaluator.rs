@@ -103,8 +103,7 @@ impl<const R: RuleKind> HeuristicEvaluator<R> {
         let start_pos = Slices::slice_start_pos(D, plied);
         let mut score_delta = 0;
 
-        while changed_bitmap != 0 {
-            let slice_idx = changed_bitmap.trailing_zeros() as usize;
+        while let Some(slice_idx) = changed_bitmap.lowest_one() {
             changed_bitmap &= changed_bitmap - 1;
 
             let pos = start_pos.directional_offset_unchecked(D, slice_idx as isize);

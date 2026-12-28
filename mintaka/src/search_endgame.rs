@@ -1,4 +1,3 @@
-use crate::config::Config;
 use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
@@ -6,7 +5,7 @@ use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator::{TT_MOVE_SCORE, generate_endgame_moves, generate_full_endgame_moves};
 use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList};
 use crate::principal_variation::PrincipalVariation;
-use crate::search_shape::{find_forbidden_win, winning_three_four_response};
+use crate::search_statics;
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
 use crate::utils::depth;
@@ -21,84 +20,6 @@ use rusty_renju::notation::score::{MaybeScore, Score};
 use rusty_renju::pattern;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
-
-pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &GameState<R>, ply: usize) -> (MaybeScore, MaybePos) {
-    let mate_in_ply = |mate_in: usize, score: fn(usize) -> Score, pos: MaybePos| {
-        if config.draw_in.is_some_and(|limit| state.len() + mate_in > limit as usize) {
-            (Score::DRAW.into(), pos)
-        } else {
-            (score(ply + mate_in).into(), pos)
-        }
-    };
-
-    // five
-    if let Some(pos) = state.board.patterns.five_pos[state.board.player][0].ok() {
-        return mate_in_ply(1, Score::win_in, pos.into())
-    }
-
-    let effective_fork_fours = state.board.patterns.effective_fork_four_field(state.board.player);
-
-    // opponent-five
-    if let five_pos = state.board.patterns.five_pos[!state.board.player]
-        && let Some(pos) = five_pos[0].ok()
-    {
-        if R == RuleKind::Renju
-            && !state.board.is_legal_move(pos)
-        {
-            return mate_in_ply(2, Score::lose_in, MaybePos::NONE)
-        }
-
-        if five_pos[1].is_some() {
-            return mate_in_ply(2, Score::lose_in, pos.into())
-        }
-
-        if effective_fork_fours.is_hot(pos) {
-            return mate_in_ply(3, Score::win_in, pos.into())
-        }
-
-        return (MaybeScore::NONE, pos.into())
-    }
-
-    // open-or-double-four
-    if let Some(pos) = effective_fork_fours.first_pos() {
-        return mate_in_ply(3, Score::win_in, pos.into());
-    }
-
-    // forbidden
-    if R == RuleKind::Renju && state.board.player == Color::White
-        && let Some(pos) = find_forbidden_win(&state.board)
-    {
-        return mate_in_ply(3, Score::win_in, pos.into())
-    }
-
-    // three-four fork
-    if let Some(pos) = state.board.patterns.effective_fork_three_four_field(state.board.player).iter_hot_pos()
-        .find(|&attack| winning_three_four_response::<R, false>(&state.board, attack).is_some())
-    {
-        return mate_in_ply(5, Score::win_in, pos.into())
-    }
-
-    // double three
-    if R != RuleKind::Renju || state.board.player == Color::White {
-        let counter_fours = state.board.patterns.indexes[!state.board.player].fours();
-        let mut candidates = state.board.patterns.indexes[state.board.player].open_threes;
-
-        if !counter_fours.is_empty() {
-            candidates &= state.board.patterns.indexes[!state.board.player].open_fours;
-            if candidates.is_empty() || counter_fours.count_hots() != 3 {
-                return (MaybeScore::NONE, MaybePos::NONE)
-            }
-        }
-
-        if let Some(pos) = candidates.iter_hot_pos()
-            .find(|pos| state.board.patterns.field[state.board.player][pos.idx_usize()].has_open_threes())
-        {
-            return mate_in_ply(5, Score::win_in, pos.into())
-        }
-    }
-
-    (MaybeScore::NONE, MaybePos::NONE)
-}
 
 #[cfg_attr(feature = "typeshare", typeshare(serialized_as = "String"))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -296,7 +217,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             break 'immediate_win MaybePos::NONE;
         }
 
-        let (immediate_score, forced_move) = find_immediate_win(&td.config, state, ply);
+        let (immediate_score, forced_move) = search_statics::find_immediate_win(&td.config, state, ply);
 
         if let Some(score) = immediate_score.ok() {
             if score == Score::DRAW {
@@ -506,7 +427,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                     break 'candidate Pf::stand_pat(Score::DRAW);
                 }
 
-                let (response_score, response_pos) = find_immediate_win(&td.config, state, ply + 1);
+                let (response_score, response_pos) = search_statics::find_immediate_win(&td.config, state, ply + 1);
 
                 if let Some(score) = response_score.ok() {
                     let mate_ply = (Score::MATE.value_i32() - score.value_i32().abs()) as usize;

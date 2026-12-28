@@ -1,4 +1,3 @@
-use std::ops::Deref;
 use crate::bitfield::Bitfield;
 use crate::board::UndoCache;
 use crate::notation::color::{AlignedColorContainer, Color, ColorContainer};
@@ -9,9 +8,10 @@ use crate::pattern_index::{PatternIndex, SlicePatterns};
 use crate::slice::Slice;
 use crate::slice_pattern::SlicePattern;
 use crate::utils::empty::Empty;
-use crate::{assert_struct_sizes, repeat, slice_pattern, step_idx};
+use crate::{assert_struct_sizes, repeat, slice_statics, step_idx};
+use std::ops::Deref;
 
-pub const NONE: u8                      = 0b0000_0000;
+pub const NONE: u8 = 0b0000_0000;
 
 pub const CLOSED_FOURS: u8              = 0b1100_0000;
 pub const CLOSED_FOUR_SINGLE: u8        = 0b1000_0000;
@@ -298,10 +298,9 @@ impl<const R: RuleKind> Patterns<R> {
 
     fn record_fives<const C: Color, const D: Direction>(&mut self, slice: &Slice, slice_pattern: SlicePattern) {
         let mut five_bitmask = slice_pattern.patterns & repeat!(FIVE, x16 u128);
-        while five_bitmask != 0 {
-            let slice_idx = five_bitmask.trailing_zeros() / 8;
-            five_bitmask &= !(1 << (slice_idx * 8));
-            let pos = Pos::from_index(step_idx!(D, slice.start_pos.idx(), slice_idx as u8));
+        while let Some(slice_idx) = five_bitmask.lowest_one() {
+            five_bitmask &= !(0b1 << slice_idx);
+            let pos = Pos::from_index(step_idx!(D, slice.start_pos.idx(), (slice_idx / 8) as u8));
 
             if self.five_pos[C][0] == pos.into() {
                 continue;
@@ -339,12 +338,11 @@ impl<const R: RuleKind> Patterns<R> {
 
         let start_idx = slice.start_pos.idx_usize();
         let mut update_bitmask = changed_bitmask;
-        while update_bitmask != 0 {
-            let slice_idx = update_bitmask.trailing_zeros() as usize;
+        while let Some(slice_idx) = update_bitmask.lowest_one() {
             update_bitmask &= update_bitmask - 1;
 
-            let board_idx = step_idx!(D, start_idx, slice_idx);
-            let next = slice_patterns[slice_idx];
+            let board_idx = step_idx!(D, start_idx, slice_idx as usize);
+            let next = slice_patterns[slice_idx as usize];
             let previous = std::mem::replace(&mut self.field[C][board_idx].0[D], next);
 
             update.record_position::<R, C>(self, board_idx, previous ^ next);
@@ -363,17 +361,24 @@ impl<const R: RuleKind> Patterns<R> {
     #[inline(always)]
     fn update_overline_field<const C: Color, const D: Direction>(&mut self, slice: &mut Slice) {
         if C == Color::Black && R == RuleKind::Renju {
-            let mut overline_bitmask = slice_pattern::match_overline_positions(slice.stones[Color::Black], slice.blocks::<C>());
-            while overline_bitmask != 0 {
-                let slice_idx = overline_bitmask.trailing_zeros() as usize;
+            let mut overline_bitmask = slice_statics::match_overline_positions(slice.stones[Color::Black], slice.blocks::<C>());
+            while let Some(slice_idx) = overline_bitmask.lowest_one() {
                 overline_bitmask &= overline_bitmask - 1;
 
-                let board_idx = step_idx!(D, slice.start_pos.idx_usize(), slice_idx);
+                let board_idx = step_idx!(D, slice.start_pos.idx_usize(), slice_idx as usize);
 
                 self.candidate_overline_field.set_idx(board_idx);
                 self.candidate_forbidden_field.set_idx(board_idx);
             }
         }
+    }
+}
+
+pub const fn shade_potential_four(unit: u8) -> u8 {
+    if unit == POTENTIAL_FOUR {
+        unit
+    } else {
+        unit & !POTENTIAL_FOUR
     }
 }
 

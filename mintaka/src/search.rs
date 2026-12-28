@@ -3,10 +3,10 @@ use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator;
 use crate::movegen::move_picker::{MovePicker, ThreatComplexKind};
-use crate::params;
+use crate::{params, search_statics};
 use crate::principal_variation::PrincipalVariation;
 use crate::protocol::response::Response;
-use crate::search_endgame::{EndgameSearchKind, find_immediate_win, min_endgame_stones, quiescence_search};
+use crate::search_endgame::{EndgameSearchKind, min_endgame_stones, quiescence_search};
 use crate::thread_data::{RootMove, ThreadData};
 use crate::thread_type::ThreadType;
 use crate::utils::depth;
@@ -254,7 +254,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     let mut child_pv = PrincipalVariation::EMPTY;
 
     {
-        let (score, pos) = find_immediate_win(&td.config, state, td.ply);
+        let (score, pos) = search_statics::find_immediate_win(&td.config, state, td.ply);
 
         if NT::IS_ROOT && td.root_moves.is_empty()
             && let Some(pos) = pos.ok()
@@ -345,7 +345,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     let threat_kind = if !fork_fours.is_empty() {
         Some(ThreatComplexKind::ForkFour(fork_fours | state.board.patterns.indexes[!state.board.player].fours()))
     } else if !three_fours.is_empty() {
-        move_generator::three_four_responses(&state.board, three_fours)
+        move_generator::generate_three_four_responses(&state.board, three_fours)
             .map(ThreatComplexKind::ForkThreeFour)
     } else {
         None

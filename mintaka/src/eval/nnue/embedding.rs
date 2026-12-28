@@ -1,14 +1,13 @@
 use super::intrinsics::{self, ProjectionWeights};
 use super::model::{EMBEDDING_SIZE, WEIGHT_SCALE};
 use super::segment::{SEGMENT_SIZE, SegmentFeature};
-use crate::eval::pattern_encode::shade_potential_four;
 use rusty_renju::board::Board;
-use rusty_renju::const_for;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::direction::{Direction, DirectionContainer, DirectionKind};
 use rusty_renju::notation::pos::Pos;
 use rusty_renju::notation::rule::{ForbiddenKind, RuleKind};
 use rusty_renju::pattern::{PATTERN_SIZE, Pattern};
+use rusty_renju::{const_for, pattern};
 use std::simd::Simd;
 use std::simd::num::SimdInt;
 
@@ -69,7 +68,7 @@ const PATTERN_INDEX: [u8; PATTERN_SIZE] = {
 
     const_for!(unit in 0, PATTERN_SIZE; {
         if table[unit] == u8::MAX {
-            table[unit] = table[shade_potential_four(unit as u8) as usize];
+            table[unit] = table[pattern::shade_potential_four(unit as u8) as usize];
         }
     });
 

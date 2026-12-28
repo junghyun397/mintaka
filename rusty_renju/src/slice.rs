@@ -3,7 +3,7 @@ use crate::notation::direction::Direction;
 use crate::notation::pos;
 use crate::notation::pos::Pos;
 use crate::utils::empty::Empty;
-use crate::{assert_struct_sizes, const_for, const_max, slice_pattern};
+use crate::{assert_struct_sizes, const_for, const_max};
 
 pub const DIAGONAL_SLICE_AMOUNT: usize = pos::U_BOARD_WIDTH * 2 - 4 - 4 - 1;
 const I_DIAGONAL_SLICE_AMOUNT: isize = DIAGONAL_SLICE_AMOUNT as isize;
@@ -117,23 +117,14 @@ impl Slice {
         exposed | closed_five != 0
     }
 
-    pub fn winner(&self) -> Option<Color> {
-        if slice_pattern::contains_five_in_a_row(self.stones[Color::Black]) {
-            Some(Color::Black)
-        } else if slice_pattern::contains_five_in_a_row(self.stones[Color::White]) {
-            Some(Color::White)
-        } else {
-            None
-        }
-    }
-
-    pub fn winner_idx<const C: Color>(&self) -> Option<u32> {
-        slice_pattern::five_in_a_row_idx(self.stones[C])
-    }
-
     #[inline(always)]
     pub fn blocks<const C: Color>(&self) -> u16 {
         u16::MAX << self.length | self.stones[!C]
+    }
+
+    #[inline(always)]
+    pub fn solid(&self) -> u16 {
+        u16::MAX << self.length | self.stones[Color::Black] | self.stones[Color::White]
     }
 }
 
@@ -227,13 +218,13 @@ impl Slices {
 
     pub fn simulate_set_slices(&self, color: Color, pos: Pos) -> [u16; 4] {
         [
-            self.horizontal_slices[pos.row_usize()].stones[color] | 0b1 << pos.col_usize(),
-            self.vertical_slices[pos.col_usize()].stones[color] | 0b1 << pos.row_usize(),
+            self.horizontal_slices[pos.row_usize()].stones[color] | (0b1 << pos.col_usize()),
+            self.vertical_slices[pos.col_usize()].stones[color] | (0b1 << pos.row_usize()),
             Self::ascending_slice_idx(pos).map(|idx|
-                self.ascending_slices[idx].stones[color] | 0b1 << (pos.col() - self.ascending_slices[idx].start_col)
+                self.ascending_slices[idx].stones[color] | (0b1 << (pos.col() - self.ascending_slices[idx].start_col))
             ).unwrap_or(0),
             Self::descending_slice_idx(pos).map(|idx|
-                self.descending_slices[idx].stones[color] | 0b1 << (pos.col() - self.descending_slices[idx].start_col)
+                self.descending_slices[idx].stones[color] | (0b1 << (pos.col() - self.descending_slices[idx].start_col))
             ).unwrap_or(0),
         ]
     }
@@ -246,12 +237,10 @@ impl Slices {
             Direction::Horizontal => Pos::from_index(pos.idx() - pos.col()),
             Direction::Vertical => Pos::from_index(pos.col()),
             Direction::Ascending => Pos::from_index(
-                pos.idx()
-                    - ASCENDING_POS_STEP * pos.row().min(pos.col())
+                pos.idx() - ASCENDING_POS_STEP * pos.row().min(pos.col())
             ),
             Direction::Descending => Pos::from_index(
-                pos.idx()
-                    + DESCENDING_POS_STEP * pos.col().min(pos::BOARD_WIDTH - 1 - pos.row())
+                pos.idx() + DESCENDING_POS_STEP * pos.col().min(pos::BOARD_WIDTH - 1 - pos.row())
             )
         }
     }
