@@ -1,5 +1,5 @@
 use crate::bitfield::Bitfield;
-use crate::board::UndoCache;
+use crate::board::DeltaCache;
 use crate::notation::color::{AlignedColorContainer, Color, ColorContainer};
 use crate::notation::direction::{Direction, DirectionContainer};
 use crate::notation::pos::{MaybePos, Pos};
@@ -311,14 +311,14 @@ impl<const R: RuleKind> Patterns<R> {
 
     #[inline(always)]
     pub fn restore_pattern_with_slice<const C: Color, const D: Direction>(
-        &mut self, slice: &mut Slice, cache: &UndoCache,
+        &mut self, slice: &mut Slice, cache: &DeltaCache,
     ) {
-        if cache.changed.directions[C][D] != 0 {
+        if cache.artifact.directions[C][D] != 0 {
             self.apply_slice_pattern::<C, D>(
                 slice,
                 cache.slices[C][D],
                 cache.bitmaps[C][D],
-                cache.changed.directions[C][D],
+                cache.artifact.directions[C][D],
                 (),
             );
         }

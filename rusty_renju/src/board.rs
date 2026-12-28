@@ -7,8 +7,8 @@ use crate::notation::rule::RuleKind;
 use crate::pattern::Patterns;
 use crate::pattern_index::PatternIndex;
 use crate::slice::{Slice, Slices};
-use crate::{pattern, slice_pattern, slice_statics};
 use crate::utils::empty::Empty;
+use crate::{pattern, slice_pattern, slice_statics};
 use std::hash::{Hash, Hasher};
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
@@ -71,22 +71,31 @@ impl Empty for MoveArtifact {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub struct UndoCache {
+pub struct DeltaCache {
     pub slices: ColorContainer<DirectionContainer<slice_pattern::SlicePattern>>,
-    pub changed: MoveArtifact,
     pub bitmaps: ColorContainer<DirectionContainer<u16>>,
-    indexes: ColorContainer<PatternIndex>,
-    five_pos: ColorContainer<[MaybePos; 2]>,
-    candidate_overline_field: Bitfield,
-    candidate_forbidden_field: Bitfield,
-    forbidden_field: Bitfield,
+    pub artifact: MoveArtifact,
 }
 
-impl UndoCache {
+impl DeltaCache {
     pub const EMPTY: Self = Self {
         slices: ColorContainer::splat(DirectionContainer::splat(slice_pattern::SlicePattern::EMPTY)),
-        changed: MoveArtifact::EMPTY,
+        artifact: MoveArtifact::EMPTY,
         bitmaps: ColorContainer::splat(DirectionContainer::splat(0)),
+    };
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct PatternSnapshot {
+    pub indexes: ColorContainer<PatternIndex>,
+    pub five_pos: ColorContainer<[MaybePos; 2]>,
+    pub candidate_overline_field: Bitfield,
+    pub candidate_forbidden_field: Bitfield,
+    pub forbidden_field: Bitfield,
+}
+
+impl PatternSnapshot {
+    pub const EMPTY: Self = Self {
         indexes: ColorContainer::splat(PatternIndex::EMPTY),
         five_pos: ColorContainer::splat([MaybePos::NONE; 2]),
         candidate_overline_field: Bitfield::ZERO_FILLED,
@@ -173,9 +182,9 @@ impl<const R: RuleKind> Board<R> {
         self.incremental_update::<{ MoveType::Unset }, U>(pos)
     }
 
-    pub fn restore_mut(&mut self, pos: Pos, cache: &UndoCache) -> MoveArtifact {
+    pub fn restore_mut(&mut self, pos: Pos, cache: &DeltaCache, index_cache: &PatternSnapshot) -> MoveArtifact {
         self.undo_stone(pos);
-        self.restore_update(pos, cache)
+        self.restore_update(pos, cache, index_cache)
     }
 
     pub fn pass_mut(&mut self) {
@@ -237,7 +246,6 @@ impl<const R: RuleKind> Board<R> {
 
     fn incremental_update<const M: MoveType, U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
         let mut update = U::EMPTY;
-        update.record_patterns(&self.patterns);
 
         let mut artifact = MoveArtifact {
             positions: Bitfield::unit(pos),
@@ -320,7 +328,17 @@ impl<const R: RuleKind> Board<R> {
         update
     }
 
-    fn restore_update(&mut self, pos: Pos, cache: &UndoCache) -> MoveArtifact {
+    pub fn pattern_snapshot(&self) -> PatternSnapshot {
+        PatternSnapshot {
+            indexes: self.patterns.indexes,
+            five_pos: self.patterns.five_pos,
+            candidate_overline_field: self.patterns.candidate_overline_field,
+            candidate_forbidden_field: self.patterns.candidate_forbidden_field,
+            forbidden_field: self.patterns.forbidden_field,
+        }
+    }
+
+    fn restore_update(&mut self, pos: Pos, cache: &DeltaCache, snapshot: &PatternSnapshot) -> MoveArtifact {
         macro_rules! restore_slice {
             ($slice:expr,$direction:expr,$slice_idx:expr) => {{
                 let slice = $slice;
@@ -343,13 +361,13 @@ impl<const R: RuleKind> Board<R> {
             restore_slice!(slice, Direction::Descending, slice_idx);
         }
 
-        self.patterns.indexes = cache.indexes;
-        self.patterns.five_pos = cache.five_pos;
-        self.patterns.candidate_overline_field = cache.candidate_overline_field;
-        self.patterns.candidate_forbidden_field = cache.candidate_forbidden_field;
-        self.patterns.forbidden_field = cache.forbidden_field;
+        self.patterns.indexes = snapshot.indexes;
+        self.patterns.five_pos = snapshot.five_pos;
+        self.patterns.candidate_overline_field = snapshot.candidate_overline_field;
+        self.patterns.candidate_forbidden_field = snapshot.candidate_forbidden_field;
+        self.patterns.forbidden_field = snapshot.forbidden_field;
 
-        cache.changed
+        cache.artifact
     }
 
     fn validate_patterns<const M: MoveType>(&mut self) {
@@ -619,8 +637,6 @@ impl<const R: RuleKind> Board<R> {
 pub trait IncrementalUpdate {
     const EMPTY: Self;
 
-    fn record_patterns<const R: RuleKind>(&mut self, _: &Patterns<R>) {}
-
     #[inline(always)]
     fn record_slice<const R: RuleKind, const C: Color, const D: Direction>(
         &mut self, _: &Patterns<R>, _: &Slice,
@@ -646,29 +662,20 @@ impl IncrementalUpdate for MoveArtifact {
     }
 }
 
-impl IncrementalUpdate for (MoveArtifact, UndoCache) {
-    const EMPTY: Self = (MoveArtifact::EMPTY, UndoCache::EMPTY);
-
-    fn record_patterns<const R: RuleKind>(&mut self, patterns: &Patterns<R>) {
-        self.1.indexes = patterns.indexes;
-        self.1.five_pos = patterns.five_pos;
-        self.1.candidate_overline_field = patterns.candidate_overline_field;
-        self.1.candidate_forbidden_field = patterns.candidate_forbidden_field;
-        self.1.forbidden_field = patterns.forbidden_field;
-    }
+impl IncrementalUpdate for DeltaCache {
+    const EMPTY: Self = DeltaCache::EMPTY;
 
     #[inline(always)]
     fn record_slice<const R: RuleKind, const C: Color, const D: Direction>(
         &mut self, patterns: &Patterns<R>, slice: &Slice,
     ) {
-        self.1.slices[C][D] = patterns.slices[C].get::<D>(slice.idx);
-        self.1.bitmaps[C][D] = slice.pattern_bitmap[C];
+        self.slices[C][D] = patterns.slices[C].get::<D>(slice.idx);
+        self.bitmaps[C][D] = slice.pattern_bitmap[C];
     }
 
     #[inline(always)]
     fn record_artifact(&mut self, artifact: MoveArtifact) {
-        self.0 = artifact;
-        self.1.changed = artifact;
+        self.artifact = artifact;
     }
 }
 

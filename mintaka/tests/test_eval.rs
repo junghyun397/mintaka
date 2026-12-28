@@ -30,11 +30,11 @@ mod test_eval {
             let mut state = *state;
             let mut evaluator = evaluator.clone();
 
-            let (artifact, _) = state.play_mut(pos);
+            let recovery = state.play_mut(pos);
             #[cfg(feature = "neural-eval")]
-            evaluator.play(pos, artifact);
+            evaluator.play(pos, recovery.undo_cache.artifact);
             #[cfg(not(feature = "neural-eval"))]
-            evaluator.update(&state.board, artifact, pos);
+            evaluator.update(&state.board, recovery.undo_cache.artifact, pos);
 
             let score = -evaluator.evaluate(&state.board);
 
@@ -69,8 +69,8 @@ mod test_eval {
 
         let (scores, ordering_scores) = eval_distribution(&state);
 
-        println!("{:?}, {}", scores, state.board.to_string_with_heatmap(scores, true));
-        println!("{:?}, {}", ordering_scores, state.board.to_string_with_heatmap(ordering_scores, true));
+        println!("{:?}, {}", scores, state.board.to_string_with_heatmap(scores, false));
+        println!("{:?}, {}", ordering_scores, state.board.to_string_with_heatmap(ordering_scores, false));
     }
 
     #[test]

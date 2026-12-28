@@ -1,6 +1,6 @@
 use crate::movegen::movegen_window::MovegenWindow;
 use rusty_renju::bitfield::Bitfield;
-use rusty_renju::board::{Board, MoveArtifact, UndoCache};
+use rusty_renju::board::{Board, MoveArtifact, DeltaCache, PatternSnapshot};
 use rusty_renju::board_io::BoardData;
 use rusty_renju::history::History;
 use rusty_renju::notation::pos::Pos;
@@ -32,13 +32,13 @@ impl<const R: RuleKind> Empty for GameState<R> {
 #[derive(Debug, Copy, Clone)]
 pub struct RecoveryState {
     pub movegen_field: Bitfield,
-    pub undo_cache: UndoCache,
+    pub undo_cache: DeltaCache,
 }
 
 impl RecoveryState {
     pub const EMPTY: Self = Self {
         movegen_field: Bitfield::ZERO_FILLED,
-        undo_cache: UndoCache::EMPTY,
+        undo_cache: DeltaCache::EMPTY,
     };
 }
 
@@ -53,8 +53,8 @@ impl<const R: RuleKind> GameState<R> {
         self
     }
 
-    pub fn undo(mut self, recovery_state: RecoveryState) -> Self {
-        self.undo_mut(&recovery_state);
+    pub fn undo(mut self, recovery_state: &RecoveryState, pattern_snapshot: &PatternSnapshot) -> Self {
+        self.undo_mut(recovery_state, pattern_snapshot);
         self
     }
 
@@ -63,13 +63,13 @@ impl<const R: RuleKind> GameState<R> {
         self
     }
 
-    pub fn play_mut(&mut self, pos: Pos) -> (MoveArtifact, RecoveryState) {
+    pub fn play_mut(&mut self, pos: Pos) -> RecoveryState {
         let movegen_field = self.movegen_window.movegen_field;
         self.history.set_mut(pos);
         self.movegen_window.imprint_window(0, pos);
 
-        let (artifact, unset_cache) = self.board.set_mut(pos);
-        (artifact, RecoveryState { movegen_field, undo_cache: unset_cache })
+        let unset_cache = self.board.set_mut(pos);
+        RecoveryState { movegen_field, undo_cache: unset_cache }
     }
 
     pub fn pass_mut(&mut self) {
@@ -77,12 +77,12 @@ impl<const R: RuleKind> GameState<R> {
         self.history.pass_mut();
     }
 
-    pub fn undo_mut(&mut self, recovery_state: &RecoveryState) -> MoveArtifact {
+    pub fn undo_mut(&mut self, recovery_state: &RecoveryState, pattern_snapshot: &PatternSnapshot) -> MoveArtifact {
         self.movegen_window.movegen_field = recovery_state.movegen_field;
 
         if let Some(action) = self.history.pop_mut() {
             if let Some(pos) = action.ok() {
-                return self.board.restore_mut(pos, &recovery_state.undo_cache);
+                return self.board.restore_mut(pos, &recovery_state.undo_cache, pattern_snapshot);
             }
 
             self.board.unpass_mut();

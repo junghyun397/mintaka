@@ -11,7 +11,7 @@ use crate::thread_type::ThreadType;
 use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
-use rusty_renju::board::Board;
+use rusty_renju::board::{Board, PatternSnapshot};
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
@@ -109,6 +109,8 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub ht: Box<HistoryTable>,
     pub ss: Box<[SearchFrame; depth::MAX_PLY_SLOTS]>,
     recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
+    pub pattern_snapshots: Box<[PatternSnapshot; depth::MAX_PLY_SLOTS]>,
+    snapshot_valid: bool,
     pub killers: Box<[[MaybePos; KILLER_MOVE_SLOTS]; depth::MAX_PLY_SLOTS]>,
     #[cfg(feature = "enable-pmu")]
     pub pmu: Box<[Pmu; depth::MAX_PLY_SLOTS]>,
@@ -151,6 +153,8 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             evaluator: Evaluator::new(_board),
             ht: ht.into(),
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
+            pattern_snapshots: Box::new([PatternSnapshot::EMPTY; depth::MAX_PLY_SLOTS]),
+            snapshot_valid: false,
             recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
             killers: Box::new([[MaybePos::NONE; 2]; depth::MAX_PLY_SLOTS]),
             #[cfg(feature = "enable-pmu")]
@@ -215,21 +219,28 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
 
     #[inline]
     pub fn play(&mut self, state: &mut GameState<R>, pos: Pos) {
-        let (artifact, recovery) = state.play_mut(pos);
+        if !self.snapshot_valid {
+            self.pattern_snapshots[self.ply] = state.board.pattern_snapshot();
+        }
+
+        let recovery = state.play_mut(pos);
         self.recovery_states[self.ply] = recovery;
-        self.ply += 1;
-        self.ss[self.ply].pos = pos.into();
 
         #[cfg(feature = "neural-eval")]
-        self.evaluator.play(pos, artifact);
+        self.evaluator.play(pos, recovery.undo_cache.artifact);
         #[cfg(not(feature = "neural-eval"))]
-        self.evaluator.update(&state.board, artifact, pos);
+        self.evaluator.update(&state.board, recovery.undo_cache.artifact, pos);
+
+        self.ply += 1;
+        self.snapshot_valid = false;
+        self.ss[self.ply].pos = pos.into();
     }
 
     #[inline]
     pub fn undo(&mut self, state: &mut GameState<R>, pos: Pos) {
         self.ply -= 1;
-        let artifact = state.undo_mut(&self.recovery_states[self.ply]);
+        let artifact = state.undo_mut(&self.recovery_states[self.ply], &self.pattern_snapshots[self.ply]);
+        self.snapshot_valid = true;
 
         #[cfg(feature = "neural-eval")]
         self.evaluator.undo(pos, artifact);
