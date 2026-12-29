@@ -70,7 +70,7 @@ def finish_on_interrupt():
 
 
 def local_player(config: arena.Config, concurrency: int) -> Play:
-    count = config.args.affinity
+    count = config.args.cpus_per_pair
     if sys.platform != "linux" or count is None:
         return partial(arena.play_pair, config, cpus=None)
 
@@ -93,7 +93,7 @@ def remote_player(address: str, sources, settings, args, stopping: threading.Eve
     engines = request_json(address, "/prepare", {
         "rule": args.rule,
         "sources": {
-            str(player): source.to_json() if isinstance(source, binary_manager.Source) else source
+            player: source.to_json() if isinstance(source, binary_manager.Source) else source
             for player, source in sources.items()
         },
     }, timeout=args.timeout_start)
@@ -102,7 +102,7 @@ def remote_player(address: str, sources, settings, args, stopping: threading.Eve
         data = {
             "engines": engines,
             "settings": settings,
-            "priority": str(args.priority),
+            "priority": args.priority,
             "opening": opening.to_json(),
             "timeout": args.timeout_play,
         }

@@ -1,4 +1,4 @@
-FROM rust:bookworm
+FROM rust:trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/*

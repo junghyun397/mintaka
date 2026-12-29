@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import Enum, StrEnum
+from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 
 from rusty_renju_c import Pos, RuleKind
@@ -30,17 +30,13 @@ def elapsed_since(start_ns: int) -> timedelta:
 
 
 class Protocol(StrEnum):
-    MINTAKA = "mintaka"
-    PISKVORK = "piskvork"
-
-    @classmethod
-    def parse(cls, value: str) -> Protocol:
-        return cls(value.lower())
+    MINTAKA = auto()
+    PISKVORK = auto()
 
 
-class TimeUnit(Enum):
-    CLOCK = "Clock"
-    NODES = "Nodes"
+class TimeUnit(StrEnum):
+    CLOCK = auto()
+    NODES = auto()
 
 
 @dataclass(frozen=True)
@@ -145,7 +141,7 @@ class MintakaEngine(Engine):
         resource = config.resource
         super().__init__(
             config,
-            "--time-unit", resource.time_unit.value,
+            "--time-unit", resource.time_unit,
             "--time-total", str(resource.total),
             "--time-increment", str(resource.increment),
             "--time-turn", str(resource.turn),

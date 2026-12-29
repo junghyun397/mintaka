@@ -8,7 +8,12 @@ services:
         git_metadata: ../.git
     image: mintaka-arena-worker:latest
     network_mode: host
-    command: ["--address", "${ADDRESS:-0.0.0.0}", "--port", "${PORT:-8051}"]
+    command: >-
+      --address ${ADDRESS:-0.0.0.0}
+      --port ${PORT:-8051}
+      ${MAX_WORKERS:+--max-workers ${MAX_WORKERS}}
+      ${AFFINITY_POOL:+--affinity-pool ${AFFINITY_POOL}}
+      ${SMT_AFFINITY_POOL:+--smt-affinity-pool ${SMT_AFFINITY_POOL}}
     environment:
       CARGO_INCREMENTAL: "1"
     volumes:

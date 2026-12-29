@@ -30,7 +30,7 @@ def main():
         paths[player] = path
 
     if args.manifest:
-        manifest = {"rule": args.rule, "engines": {str(player): str(path) for player, path in paths.items()}}
+        manifest = {"rule": args.rule, "engines": {player: str(path) for player, path in paths.items()}}
         args.manifest.write_text(json.dumps(manifest))
 
     return paths

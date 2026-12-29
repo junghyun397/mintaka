@@ -10,7 +10,7 @@ from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import Enum
+from enum import StrEnum, auto
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from rusty_renju_c import Board, Color, Pos, RuleKind, log
@@ -20,35 +20,22 @@ from .engine import MICROSECOND, EngineConfig, EngineError, Protocol, TimeManage
 POS_RE = re.compile(r"[a-o](?:1[0-5]|[1-9])(?!\d)")
 
 
-class Player(Enum):
-    BASE = "Base"
-    TARGET = "Target"
+class Player(StrEnum):
+    BASE = auto()
+    TARGET = auto()
 
     def flip(self) -> Player:
         return Player.TARGET if self == Player.BASE else Player.BASE
 
-    def __str__(self) -> str:
-        return self.name.lower()
 
-
-class Priority(Enum):
-    HIGH = 4
-    NORMAL = 2
-    LOW = 1
-
-    def __str__(self) -> str:
-        return self.name.lower()
-
-    @classmethod
-    def parse(cls, value: str) -> Priority:
-        try:
-            return cls[value.upper()]
-        except KeyError:
-            raise ValueError(value) from None
+class Priority(StrEnum):
+    HIGH = auto()
+    NORMAL = auto()
+    LOW = auto()
 
 
 GAME_SETTINGS = (
-    "rule", "time_unit", "draw_in", "affinity",
+    "rule", "time_unit", "draw_in", "cpus_per_pair",
     "base_protocol", "base_params", "base_time",
     "target_protocol", "target_params", "target_time",
 )
@@ -58,20 +45,22 @@ class Config:
     def __init__(self, args):
         self.args = args
         self.engines: dict[Player, EngineConfig] = {}
-        time_unit = TimeUnit(args.time_unit)
+        self.time_unit = TimeUnit(args.time_unit)
 
         for player in Player:
             self.engines[player] = EngineConfig(
                 path=getattr(args, f"{player}_path"),
                 params=getattr(args, f"{player}_params"),
                 protocol=Protocol(getattr(args, f"{player}_protocol")),
-                resource=TimeManager(time_unit, *getattr(args, f"{player}_time")),
+                resource=TimeManager(self.time_unit, *getattr(args, f"{player}_time")),
             )
 
     @classmethod
     def parse(cls, parser: argparse.ArgumentParser) -> Config:
         try:
-            return cls(parser.parse_args())
+            args = parser.parse_args()
+            args.workers = [parse_worker(value, args.time_unit) for value in args.workers]
+            return cls(args)
         except ValueError as error:
             parser.error(str(error))
 
@@ -104,8 +93,8 @@ class GameSnapshot:
 
     def to_json(self):
         return {
-            "opener": self.opener.name,
-            "winner": self.winner.name if self.winner is not None else None,
+            "opener": self.opener,
+            "winner": self.winner,
             "total_duration": self.total_duration // MICROSECOND,
             "turn_duration": [duration // MICROSECOND for duration in self.turn_duration],
             "turn_knodes": self.turn_knodes,
@@ -115,8 +104,8 @@ class GameSnapshot:
     @classmethod
     def from_json(cls, data) -> GameSnapshot:
         return cls(
-            opener=Player[data["opener"]],
-            winner=Player[data["winner"]] if data["winner"] is not None else None,
+            opener=Player(data["opener"]),
+            winner=Player(data["winner"]) if data["winner"] is not None else None,
             total_duration=timedelta(microseconds=data["total_duration"]),
             turn_duration=[timedelta(microseconds=duration) for duration in data["turn_duration"]],
             turn_knodes=data["turn_knodes"],
@@ -287,7 +276,7 @@ class WorkerOptions:
     count: int
 
 
-def parse_worker(value: str) -> WorkerOptions:
+def parse_worker(value: str, time_unit: str) -> WorkerOptions:
     from . import worker_manager
 
     if value == "local" or value.startswith("local="):
@@ -297,7 +286,11 @@ def parse_worker(value: str) -> WorkerOptions:
     url = urlsplit(value)
     query = parse_qs(url.query)
     address = urlunsplit((url.scheme, url.netloc, "", "", ""))
-    count = int(query["workers"][0]) if "workers" in query else worker_manager.request_json(address, "/status", timeout=3)
+    if "workers" in query:
+        count = int(query["workers"][0])
+    else:
+        count = worker_manager.request_json(address, f"/status/{time_unit}", timeout=3)
+
     return WorkerOptions(address, count)
 
 
@@ -309,15 +302,15 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 
     parser.add_argument("--seed", type=int, default=secrets.randbits(42))
 
-    parser.add_argument("--workers", type=parse_worker, nargs="+", default=[WorkerOptions("local", 2)],
+    parser.add_argument("--workers", nargs="+", default=["local=2"],
                         metavar="URL", help="http(s)://HOST:PORT?workers=N or local=N (default: local=2)")
-    parser.add_argument("--priority", type=Priority.parse, choices=list(Priority), default=Priority.NORMAL,
-                        help="remote scheduling priority (default: normal)")
+    parser.add_argument("--priority", type=str.lower, choices=list(Priority), default=Priority.NORMAL,
+                        help="remote scheduling priority (low is background only, default: normal)")
     parser.add_argument("--timeout-start", type=float, help="engine preparation timeout in seconds")
     parser.add_argument("--timeout-play", type=float, help="pair timeout in seconds, excluding queue time")
 
     for player in Player:
-        parser.add_argument(f"--{player}-protocol", type=Protocol.parse, choices=list(Protocol),
+        parser.add_argument(f"--{player}-protocol", type=str.lower, choices=list(Protocol),
                             default=Protocol.MINTAKA, help=f"defaults to mintaka, piskvork requires --{player}-path")
         parser.add_argument(f"--{player}-params", type=str, default="")
         parser.add_argument(f"--{player}-time", type=int, nargs=3, default=default_time,
@@ -327,10 +320,10 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
     parser.add_argument("--max-openings", type=int, default=100)
     parser.add_argument("--shuffle_openings", type=bool, default=False)
     parser.add_argument("--rotate_openings", type=bool, default=False)
-    parser.add_argument("--affinity", type=int, help="affinity per each player")
+    parser.add_argument("--cpus-per-pair", type=int, help="CPUs allocated to each game pair")
     parser.add_argument("--jsonl-path", type=str)
 
-    parser.add_argument("--time-unit", choices=[unit.value for unit in TimeUnit], default=TimeUnit.CLOCK.value)
+    parser.add_argument("--time-unit", type=str.lower, choices=list(TimeUnit), default=TimeUnit.CLOCK)
 
     parser.add_argument("--draw-in", type=int, default=201)
 

@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import select
 import sys
@@ -14,57 +15,141 @@ from rusty_renju_c import log
 
 from . import arena
 from . import binary_manager
+from .engine import TimeUnit
+
+type Core = tuple[int] | tuple[int, int]
 
 
 @dataclass(eq=False)
 class Task:
-    size: int
+    cpus_per_pair: int | None
+    time_unit: TimeUnit
     ready: threading.Event = field(default_factory=threading.Event)
-    cpus: list[int] = field(default_factory=list)
+    allocation: list[Core] = field(default_factory=list)
+
+    @property
+    def size(self) -> int:
+        return self.cpus_per_pair if self.cpus_per_pair is not None else 1
+
+    @property
+    def cpus(self) -> list[int]:
+        return [core[0] for core in self.allocation]
+
+    @property
+    def cost(self) -> int:
+        return sum(map(len, self.allocation))
 
 
 @dataclass
 class TaskQueue:
-    weight: int
+    weight: int | None = None
     pending: deque[Task] = field(default_factory=deque)
     active: int = 0
     last_served: int = 0
 
     def score(self):
+        if self.weight is None:
+            return math.inf, self.last_served
+
         return self.active / self.weight, self.last_served
 
 
+class CorePool:
+    def __init__(self, cores: list[Core], pin_workers: bool = True):
+        self.cores = cores
+        self.pin_workers = pin_workers
+        self.free = {cpu for core in cores for cpu in core}
+        if len(self.free) != self.capacity(TimeUnit.NODES):
+            raise ValueError("affinity pools must contain distinct CPUs")
+
+    @classmethod
+    def from_args(cls, args):
+        if args.smt_affinity_pool:
+            if sys.platform != "linux":
+                raise ValueError("--smt-affinity-pool requires Linux")
+            if not args.affinity_pool or len(args.affinity_pool) != len(args.smt_affinity_pool):
+                raise ValueError("--smt-affinity-pool requires a matching --affinity-pool")
+            return cls(list(zip(args.affinity_pool, args.smt_affinity_pool)))
+
+        if args.affinity_pool:
+            return cls([(cpu,) for cpu in args.affinity_pool])
+
+        if args.max_workers is not None and args.max_workers < 1:
+            raise ValueError("--max-workers must be positive")
+
+        if sys.platform == "linux":
+            cpus = sorted(os.sched_getaffinity(0))[:args.max_workers]
+        else:
+            cpus = range(args.max_workers or os.cpu_count() or 1)
+        return cls([(cpu,) for cpu in cpus], pin_workers=False)
+
+    def capacity(self, time_unit: TimeUnit) -> int:
+        if time_unit == TimeUnit.CLOCK:
+            return len(self.cores)
+        return sum(map(len, self.cores))
+
+    def allocate(self, task: Task) -> bool:
+        idle = [core for core in self.cores if self.free.issuperset(core)]
+
+        if task.time_unit == TimeUnit.CLOCK:
+            candidates = idle
+        else:
+            available = [core[0] for core in idle]
+            if len(available) < task.size:
+                available.extend(sorted(self.free.difference(available)))
+            candidates = [(cpu,) for cpu in available]
+
+        if len(candidates) < task.size:
+            return False
+
+        task.allocation = candidates[:task.size]
+        for core in task.allocation:
+            self.free.difference_update(core)
+        return True
+
+    def release(self, task: Task):
+        for core in task.allocation:
+            self.free.update(core)
+        task.allocation.clear()
+
+    def affinity(self, task: Task) -> list[int] | None:
+        if sys.platform == "linux" and (self.pin_workers or task.cpus_per_pair is not None):
+            return task.cpus
+        return None
+
+
 class Scheduler:
-    def __init__(self, capacity: int, affinity_pool: list[int] | None):
-        self.capacity = capacity
-        self.available = capacity
-        self.cpus = deque(affinity_pool or [])
-        self.queues = {priority: TaskQueue(priority.value) for priority in arena.Priority}
+    def __init__(self, pool: CorePool):
+        self.pool = pool
+        self.queues = {
+            arena.Priority.HIGH: TaskQueue(2),
+            arena.Priority.NORMAL: TaskQueue(1),
+            arena.Priority.LOW: TaskQueue(),
+        }
         self.sequence = 0
         self.lock = threading.Lock()
         self.closed = False
 
     def dispatch(self):
-        while self.available and not self.closed:
+        while not self.closed:
             waiting = (queue for queue in self.queues.values() if queue.pending)
             queue = min(waiting, key=TaskQueue.score, default=None)
-            if queue is None or queue.pending[0].size > self.available:
+            if queue is None or not self.pool.allocate(queue.pending[0]):
                 return
 
             task = queue.pending.popleft()
-            if self.cpus:
-                task.cpus = [self.cpus.popleft() for _ in range(task.size)]
-
             self.sequence += 1
             queue.last_served = self.sequence
-            queue.active += task.size
-            self.available -= task.size
+            queue.active += task.cost
             task.ready.set()
 
     @contextmanager
-    def submit(self, priority: arena.Priority, size: int):
+    def submit(self, priority: arena.Priority, cpus_per_pair: int | None, time_unit: TimeUnit):
+        task = Task(cpus_per_pair, time_unit)
+        if not 1 <= task.size <= self.pool.capacity(time_unit):
+            raise ValueError("invalid CPU count per pair")
+
         queue = self.queues[priority]
-        task = Task(size)
 
         with self.lock:
             if self.closed:
@@ -76,12 +161,11 @@ class Scheduler:
             yield task
         finally:
             with self.lock:
-                if task in queue.pending:
-                    queue.pending.remove(task)
+                if task.allocation:
+                    queue.active -= task.cost
+                    self.pool.release(task)
                 else:
-                    queue.active -= size
-                    self.available += size
-                    self.cpus.extend(task.cpus)
+                    queue.pending.remove(task)
                 self.dispatch()
 
     def close(self):
@@ -96,18 +180,10 @@ class ArenaWorker(ThreadingHTTPServer):
     daemon_threads = False
     request_queue_size = 128
 
-    def __init__(self, address, max_workers, affinity_pool=None, bin_lib="."):
+    def __init__(self, address, pool: CorePool, bin_lib="."):
         self.bin_lib = bin_lib
         self.engines: dict[str, str] = {}
-        self.pin_workers = affinity_pool is not None
-        if sys.platform == "linux":
-            if affinity_pool is None:
-                affinity_pool = sorted(os.sched_getaffinity(0))
-            max_workers = min(max_workers, len(affinity_pool))
-        else:
-            affinity_pool = None
-
-        self.scheduler = Scheduler(max_workers, affinity_pool)
+        self.scheduler = Scheduler(pool)
         super().__init__(address, ArenaWorkerHandler)
 
     def server_close(self):
@@ -116,7 +192,7 @@ class ArenaWorker(ThreadingHTTPServer):
 
     def prepare(self, data):
         sources = {
-            arena.Player[name.upper()]: binary_manager.Source.from_json(source) if isinstance(source, dict) else source
+            arena.Player(name): binary_manager.Source.from_json(source) if isinstance(source, dict) else source
             for name, source in data["sources"].items()
         }
         paths = binary_manager.prepare_engines(sources, data["rule"], self.bin_lib)
@@ -154,8 +230,10 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/status":
-            self.reply(200, self.server.scheduler.capacity)
+        if self.path == "/status/clock":
+            self.reply(200, self.server.scheduler.pool.capacity(TimeUnit.CLOCK))
+        elif self.path == "/status/nodes":
+            self.reply(200, self.server.scheduler.pool.capacity(TimeUnit.NODES))
         else:
             self.send_error(404)
 
@@ -189,10 +267,10 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
     def play(self, data):
         config = self.server.config(data)
         opening = arena.Opening.from_json(data["opening"])
-        priority = arena.Priority.parse(data["priority"])
-        size = config.args.affinity or 1
+        priority = arena.Priority(data["priority"])
 
-        with self.server.scheduler.submit(priority, size) as task:
+        scheduler = self.server.scheduler
+        with scheduler.submit(priority, config.args.cpus_per_pair, config.time_unit) as task:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.end_headers()
@@ -200,7 +278,7 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
             if not self.wait_for_slot(task, data["timeout"]):
                 return
 
-            cpus = task.cpus if self.server.pin_workers or config.args.affinity else None
+            cpus = scheduler.pool.affinity(task)
             log.info("Arena play", {"priority": priority, "opening": opening.sequence})
             try:
                 pair = arena.play_pair(config, opening, cpus)
@@ -221,6 +299,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--max-workers", type=int)
     group.add_argument("--affinity-pool", type=int, nargs="+")
+    parser.add_argument("--smt-affinity-pool", type=int, nargs="+")
 
     parser.add_argument("--port", type=int, default=8051)
     parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], default="INFO")
@@ -228,12 +307,14 @@ def main():
     args = parser.parse_args()
     log.configure(args.log_level)
 
-    max_workers = args.max_workers if args.max_workers is not None \
-        else len(args.affinity_pool) if args.affinity_pool is not None \
-        else (os.cpu_count() or 1)
+    try:
+        pool = CorePool.from_args(args)
+    except ValueError as error:
+        parser.error(str(error))
 
-    with ArenaWorker((args.address, args.port), max_workers, args.affinity_pool, args.bin_lib) as worker:
-        log.info("Arena worker", {"address": args.address, "port": args.port, "max-workers": worker.scheduler.capacity})
+    address = (args.address, args.port)
+    with ArenaWorker(address, pool, args.bin_lib) as worker:
+        log.info("Arena worker", {"address": args.address, "port": args.port, "max-workers": pool.capacity(TimeUnit.CLOCK)})
         try:
             worker.serve_forever()
         except KeyboardInterrupt:
