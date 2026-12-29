@@ -3,8 +3,7 @@ import signal
 
 from rusty_renju_c import log
 
-from . import arena
-from . import worker_manager
+from . import arena, worker_manager
 
 
 def score_from_elo(elo: float) -> float:
@@ -53,7 +52,7 @@ def main():
     parser.add_argument("--alpha", type=float, default=0.12)
     parser.add_argument("--beta", type=float, default=0.12)
 
-    config = arena.Config(parser.parse_args())
+    config = arena.Config.parse(parser)
     log.configure(config.args.log_level)
     openings = arena.load_openings(config)
 
@@ -73,8 +72,8 @@ def main():
     })
 
     with worker_manager.WorkerManager(config) as workers:
-        for pair in workers.results(openings):
-            results.add_pair(pair)
+        for pair_result in workers.results(openings):
+            results.add_pair(pair_result)
             llr = calculate_llr(results.pentanomial, config.args.elo0, config.args.elo1)
 
             stats = {
@@ -84,7 +83,7 @@ def main():
 
             log.info(f"Pair Finished [{results.pair_count}/{config.args.max_openings}]", stats)
             if config.args.jsonl_path is not None:
-                log.jsonl(config.args.jsonl_path, pair.to_json())
+                log.jsonl(config.args.jsonl_path, pair_result.to_json())
 
             if llr <= lower:
                 decision = "rejected"

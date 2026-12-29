@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import os
 import random
 import re
 import secrets
-import shlex
-import subprocess
-import sys
 import time
 from collections import Counter
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
@@ -19,30 +15,20 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from rusty_renju_c import Board, Color, Pos, RuleKind, log
 
+from .engine import MICROSECOND, EngineConfig, EngineError, Protocol, TimeManager, TimeUnit, elapsed_since
 
 POS_RE = re.compile(r"[a-o](?:1[0-5]|[1-9])(?!\d)")
-MICROSECOND = timedelta(microseconds=1)
-MILLISECOND = timedelta(milliseconds=1)
-
-
-def elapsed_since(start_ns: int) -> timedelta:
-    return timedelta(microseconds=(time.perf_counter_ns() - start_ns) // 1_000)
 
 
 class Player(Enum):
     BASE = "Base"
     TARGET = "Target"
 
-    def flip(self) -> 'Player':
+    def flip(self) -> Player:
         return Player.TARGET if self == Player.BASE else Player.BASE
 
     def __str__(self) -> str:
         return self.name.lower()
-
-
-class TimeUnit(Enum):
-    CLOCK = "Clock"
-    NODES = "Nodes"
 
 
 class Priority(Enum):
@@ -62,33 +48,37 @@ class Priority(Enum):
 
 
 GAME_SETTINGS = (
-    "rule", "base_params", "target_params", "time_unit", "base_time", "target_time",
-    "draw_in", "affinity",
+    "rule", "time_unit", "draw_in", "affinity",
+    "base_protocol", "base_params", "base_time",
+    "target_protocol", "target_params", "target_time",
 )
 
 
 class Config:
     def __init__(self, args):
         self.args = args
+        self.engines: dict[Player, EngineConfig] = {}
+        time_unit = TimeUnit(args.time_unit)
 
-        self.path_params_resource: PathParamsResource = {
-            player: (path, params, TimeManager(
-                time_unit=TimeUnit(args.time_unit),
-                total_remaining=total or None,
-                increment=increment,
-                turn=turn or None,
-            ))
-
-            for player, path, params, (total, increment, turn) in (
-                (Player.BASE, args.base_path, args.base_params, args.base_time),
-                (Player.TARGET, args.target_path, args.target_params, args.target_time),
+        for player in Player:
+            self.engines[player] = EngineConfig(
+                path=getattr(args, f"{player}_path"),
+                params=getattr(args, f"{player}_params"),
+                protocol=Protocol(getattr(args, f"{player}_protocol")),
+                resource=TimeManager(time_unit, *getattr(args, f"{player}_time")),
             )
-        }
+
+    @classmethod
+    def parse(cls, parser: argparse.ArgumentParser) -> Config:
+        try:
+            return cls(parser.parse_args())
+        except ValueError as error:
+            parser.error(str(error))
 
 
 @dataclass
 class Opening:
-    initial_color: Color
+    opener_color: Color
     sequence: str
     rule: RuleKind
 
@@ -96,81 +86,62 @@ class Opening:
         return [Pos.from_string(move) for move in POS_RE.findall(self.sequence)]
 
     def to_json(self):
-        return {"initial_color": self.initial_color.name, "sequence": self.sequence, "rule": self.rule.name}
+        return {"opener_color": self.opener_color.name, "sequence": self.sequence, "rule": self.rule.name}
 
     @classmethod
     def from_json(cls, data) -> Opening:
-        return cls(Color[data["initial_color"]], data["sequence"], RuleKind[data["rule"]])
-
-
-@dataclass
-class TimeManager:
-    time_unit: TimeUnit
-    total_remaining: int | None
-    increment: int
-    turn: int | None
-
-    def consume(self, amount: int):
-        if self.total_remaining is not None:
-            self.total_remaining = max(0, self.total_remaining - amount)
+        return cls(Color[data["opener_color"]], data["sequence"], RuleKind[data["rule"]])
 
 
 @dataclass
 class GameSnapshot:
-    winner: tuple[Player, Color] | None
+    opener: Player
+    winner: Player | None
     total_duration: timedelta
     turn_duration: list[timedelta]
+    turn_knodes: list[int | None]
     history: str
 
     def to_json(self):
         return {
-            "winner": [part.name for part in self.winner] if self.winner else None,
+            "opener": self.opener.name,
+            "winner": self.winner.name if self.winner is not None else None,
             "total_duration": self.total_duration // MICROSECOND,
             "turn_duration": [duration // MICROSECOND for duration in self.turn_duration],
+            "turn_knodes": self.turn_knodes,
             "history": self.history,
         }
 
     @classmethod
     def from_json(cls, data) -> GameSnapshot:
-        winner = data["winner"]
         return cls(
-            winner=(Player[winner[0]], Color[winner[1]]) if winner is not None else None,
+            opener=Player[data["opener"]],
+            winner=Player[data["winner"]] if data["winner"] is not None else None,
             total_duration=timedelta(microseconds=data["total_duration"]),
             turn_duration=[timedelta(microseconds=duration) for duration in data["turn_duration"]],
+            turn_knodes=data["turn_knodes"],
             history=data["history"],
         )
-
-
-Snapshots = dict[Player, GameSnapshot]
-
-
-PathParamsResource = dict[Player, tuple[str, str, TimeManager]]
 
 
 @dataclass
 class PairResult:
     opening: Opening
-    snapshots: Snapshots
+    snapshots: tuple[GameSnapshot, GameSnapshot]
 
     def to_json(self):
         return {
             "opening": self.opening.to_json(),
-            "snapshots": {player.name: snapshot.to_json() for player, snapshot in self.snapshots.items()},
+            "snapshots": [snapshot.to_json() for snapshot in self.snapshots],
         }
 
     @classmethod
     def from_json(cls, data) -> PairResult:
-        snapshots = {Player[player]: GameSnapshot.from_json(snapshot) for player, snapshot in data["snapshots"].items()}
-        return cls(Opening.from_json(data["opening"]), snapshots)
+        first, second = map(GameSnapshot.from_json, data["snapshots"])
+        return cls(Opening.from_json(data["opening"]), (first, second))
 
 
 WDL = tuple[int, int, int]
-
-
-def combine_wdl(black: WDL, white: WDL) -> WDL:
-    bw, bd, bl = black
-    ww, wd, wl = white
-    return bw + ww, bd + wd, bl + wl
 
 
 class GameResults:
@@ -192,17 +163,16 @@ class GameResults:
         return points / (4 * count)
 
     def add_pair(self, pair: PairResult) -> float:
-        initial_color = pair.opening.initial_color
+        opener_color = pair.opening.opener_color
         bucket = 0
 
-        for first_player, snapshot in pair.snapshots.items():
-            target_color = initial_color if first_player == Player.TARGET else initial_color.flip()
-            winner = snapshot.winner[0] if snapshot.winner is not None else None
-            self.games[target_color, winner] += 1
+        for snapshot in pair.snapshots:
+            target_color = opener_color if snapshot.opener == Player.TARGET else opener_color.flip()
+            self.games[target_color, snapshot.winner] += 1
 
-            if winner == Player.TARGET:
+            if snapshot.winner == Player.TARGET:
                 bucket += 2
-            elif winner is None:
+            elif snapshot.winner is None:
                 bucket += 1
 
         self.pentanomial[bucket] += 1
@@ -218,7 +188,7 @@ class GameResults:
     def progress_stats(self) -> dict:
         bwdl = self.color_wdl(Color.BLACK)
         wwdl = self.color_wdl(Color.WHITE)
-        wdl = combine_wdl(bwdl, wwdl)
+        wdl = tuple(black + white for black, white in zip(bwdl, wwdl))
 
         return {
             "pen": self.pentanomial.copy(),
@@ -228,167 +198,59 @@ class GameResults:
         }
 
 
-class EngineError(Exception):
-    def __init__(self, process, message):
-        super().__init__(message)
-        self.process = process
-
-
-@dataclass
-class Engine:
-    process: subprocess.Popen
-    resource: TimeManager
-
-    def _command(self, command: str) -> str | None:
-        return command_process(self.process, command)
-
-    def gen(self) -> tuple[str, timedelta]:
-        started = time.perf_counter_ns()
-        response = self._command("gen")
-        duration = elapsed_since(started)
-
-        if response is None:
-            raise EngineError(self.process, "engine gen failed")
-
-        try:
-            result = dict(field.strip().split("=", 1) for field in response.split(","))
-
-            move = result["pos"]
-
-            if self.resource.time_unit == TimeUnit.CLOCK:
-                self.resource.consume(duration // MILLISECOND)
-            elif self.resource.total_remaining is not None:
-                self.resource.consume(int(result["nodes"].removesuffix("K")))
-        except (KeyError, ValueError) as error:
-            raise EngineError(self.process, f"invalid search result: {response}") from error
-
-        return move, duration
-
-    def play(self, move: str) -> None:
-        self._command(f"play {move}")
-
-    def apply_increment(self):
-        if self.resource.total_remaining is not None:
-            self.resource.total_remaining += self.resource.increment
-            remaining = max(1, self.resource.total_remaining)
-            self._command(f"time total {remaining}")
-
-
-def spawn_process(path, params, resource: TimeManager, opening: Opening, draw_in: int) -> subprocess.Popen:
-    resource_param = [
-        "--time-unit", resource.time_unit.value,
-        "--time-total", str(resource.total_remaining or 0),
-        "--time-increment", str(resource.increment),
-        "--time-turn", str(resource.turn or 0),
-    ]
-
-    return subprocess.Popen(
-        [path]
-            + shlex.split(params)
-            + resource_param
-            + ["--history", opening.sequence, "--draw-in", str(draw_in)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=sys.stderr,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
-
-
-def command_process(process, command: str) -> str | None:
-    def engine_exited(context):
-        return EngineError(process, f"engine exited {context}: exit={process.poll()}")
-
-    try:
-        process.stdin.write(f"{command}\n")
-        process.stdin.flush()
-    except BrokenPipeError as error:
-        raise engine_exited(f"while sending {command!r}") from error
-
-    response = process.stdout.readline()
-    if not response:
-        raise engine_exited(f"while handling {command!r}")
-    response = response.rstrip("\r\n")
-
-    if response == "=":
-        return None
-
-    if response.startswith("?"):
-        raise EngineError(process, f"command: {command}, error: {response[1:].strip()}")
-
-    if response.startswith("=\x02"):
-        chunks = []
-        line = response[2:]
-        while "\x03" not in line:
-            chunks.append(line)
-            line = process.stdout.readline()
-            if not line:
-                raise engine_exited("while reading a response")
-        chunks.append(line.split("\x03", 1)[0])
-        return "".join(chunks)
-
-    if response.startswith("="):
-        return response[2:]
-
-    raise EngineError(process, f"command: {command}, invalid response: {response!r}")
-
-
-def play_game(
-        path_params_resource: PathParamsResource,
-        draw_in: int, opening: Opening, first_player: Player
-) -> GameSnapshot:
-    board = Board.from_history(opening.moves(), opening.rule)
+def play_game(config: Config, opening: Opening, opener: Player) -> GameSnapshot:
+    draw_in = config.args.draw_in
+    moves = opening.moves()
+    board = Board.from_history(moves, opening.rule)
     history = opening.sequence
 
-    colors = {first_player: board.player_color, first_player.flip(): board.player_color.flip()}
+    colors = {opener: board.player_color, opener.flip(): board.player_color.flip()}
     players = {color: player for player, color in colors.items()}
 
     game_timer = time.perf_counter_ns()
     turn_duration = []
+    turn_knodes: list[int | None] = []
     winner = None
 
     with ExitStack() as stack:
-        stack.enter_context(suppress(BrokenPipeError))
-        engines: dict[Player, Engine] = {}
-
-        for player, (path, params, resource) in path_params_resource.items():
-            process = stack.enter_context(spawn_process(path, params, resource, opening, draw_in))
-            stack.callback(process.terminate)
-
-            engines[player] = Engine(process, copy.copy(resource))
+        engines = {
+            player: stack.enter_context(settings.spawn(opening, draw_in))
+            for player, settings in config.engines.items()
+        }
 
         try:
-            for moves in range(len(opening.moves()) + 1, draw_in + 1):
+            for engine in engines.values():
+                engine.start()
+
+            for ply in range(len(moves) + 1, draw_in + 1):
                 player = players[board.player_color]
                 engine = engines[player]
-                move, duration = engine.gen()
-                if move == "none":
-                    winner = (player.flip(), colors[player.flip()])
+                pos, duration, knodes = engine.gen()
+                if pos is None:
+                    winner = player.flip()
                     break
 
-                pos = Pos.from_string(move)
+                move = str(pos)
                 if not board.is_legal_move(pos):
-                    raise EngineError(engine.process, f"illegal move: {move}")
+                    raise EngineError(engine, f"illegal move: {move}")
 
                 board = board.set(pos)
                 history += move
                 turn_duration.append(duration)
+                turn_knodes.append(knodes)
 
                 if (color := board.winner) is not None:
-                    winner = (players[color], color)
+                    winner = players[color]
                     break
 
-                if board.is_full() or moves == draw_in:
+                if board.is_full() or ply == draw_in:
                     break
 
-                engine.play(move)
-                engines[player.flip()].play(move)
-
-                engine.apply_increment()
+                engine.play(pos, own=True)
+                engines[player.flip()].play(pos, own=False)
         except EngineError as error:
-            loser = next(side for side, engine in engines.items() if engine.process is error.process)
-            winner = (loser.flip(), colors[loser.flip()])
+            loser = next(side for side, engine in engines.items() if engine is error.engine)
+            winner = loser.flip()
             log.error("Arena engine failed", {"player": loser, "history": history, "error": error})
 
         log.debug("Game State", {"board": board})
@@ -396,9 +258,11 @@ def play_game(
         log.debug("Game Finished", {"base": colors[Player.BASE], "target": colors[Player.TARGET], "win": winner})
 
     return GameSnapshot(
+        opener=opener,
         winner=winner,
         total_duration=elapsed_since(game_timer),
         turn_duration=turn_duration,
+        turn_knodes=turn_knodes,
         history=history,
     )
 
@@ -409,13 +273,10 @@ def play_pair(config: Config, opening: Opening, cpus: list[int] | None) -> PairR
             stack.callback(os.sched_setaffinity, 0, os.sched_getaffinity(0))
             os.sched_setaffinity(0, cpus)
 
-        snapshots: Snapshots = {
-            first_player: play_game(
-                config.path_params_resource,
-                config.args.draw_in, opening, first_player
-            )
-            for first_player in Player
-        }
+        snapshots = (
+            play_game(config, opening, Player.BASE),
+            play_game(config, opening, Player.TARGET),
+        )
 
         return PairResult(opening, snapshots)
 
@@ -456,17 +317,20 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
     parser.add_argument("--timeout-play", type=float, help="pair timeout in seconds, excluding queue time")
 
     for player in Player:
+        parser.add_argument(f"--{player}-protocol", type=Protocol.parse, choices=list(Protocol),
+                            default=Protocol.MINTAKA, help=f"defaults to mintaka, piskvork requires --{player}-path")
         parser.add_argument(f"--{player}-params", type=str, default="")
-        parser.add_argument(f"--{player}-time", type=int, nargs=3, default=default_time, metavar=("TOTAL", "INCREMENT", "TURN"), help="in ms")
+        parser.add_argument(f"--{player}-time", type=int, nargs=3, default=default_time,
+                            metavar=("TOTAL", "INCREMENT", "TURN"), help="in ms or thousands of nodes")
 
     parser.add_argument("--openings-file", type=str, required=True)
     parser.add_argument("--max-openings", type=int, default=100)
     parser.add_argument("--shuffle_openings", type=bool, default=False)
     parser.add_argument("--rotate_openings", type=bool, default=False)
     parser.add_argument("--affinity", type=int, help="affinity per each player")
-    parser.add_argument("--jsonl-path", help="append each opening and both game snapshots to this JSONL file")
+    parser.add_argument("--jsonl-path", type=str)
 
-    parser.add_argument("--time-unit", type=str, choices=[unit.value for unit in TimeUnit], default=TimeUnit.CLOCK.value)
+    parser.add_argument("--time-unit", choices=[unit.value for unit in TimeUnit], default=TimeUnit.CLOCK.value)
 
     parser.add_argument("--draw-in", type=int, default=201)
 
@@ -476,15 +340,16 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 
 
 def load_openings(config: Config) -> list[Opening]:
+    rule = RuleKind[config.args.rule.upper()]
     with open(config.args.openings_file, "r") as openings_file:
         openings = [
-            Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves), RuleKind.RENJU)
+            Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves), rule)
             for line in openings_file
             if (moves := POS_RE.findall(line.lower()))
         ]
 
     if not openings:
-        raise Exception()
+        raise ValueError()
 
     if len(openings) < config.args.max_openings:
         repeats = config.args.max_openings // len(openings)

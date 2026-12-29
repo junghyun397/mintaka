@@ -3,8 +3,7 @@ import signal
 
 from rusty_renju_c import log
 
-from . import arena
-from . import worker_manager
+from . import arena, worker_manager
 
 
 def calculate_elo(score: float) -> float:
@@ -31,7 +30,7 @@ def main():
     parser.add_argument("--base-elo", type=float, default=1000.0)
     parser.add_argument("--target-elo", type=float, default=1000.0)
 
-    config = arena.Config(parser.parse_args())
+    config = arena.Config.parse(parser)
     log.configure(config.args.log_level)
     openings = arena.load_openings(config)
 
@@ -54,8 +53,8 @@ def main():
     })
 
     with worker_manager.WorkerManager(config) as workers:
-        for pair in workers.results(openings):
-            pair_score = results.add_pair(pair)
+        for pair_result in workers.results(openings):
+            pair_score = results.add_pair(pair_result)
             squared_errors += (pair_score / 2.0 - score) ** 2
 
             score = results.score
@@ -75,7 +74,7 @@ def main():
 
             log.info(f"Pair Finished [{results.pair_count}/{config.args.max_openings}]", stats)
             if config.args.jsonl_path is not None:
-                log.jsonl(config.args.jsonl_path, pair.to_json())
+                log.jsonl(config.args.jsonl_path, pair_result.to_json())
 
             if results.pair_count >= config.args.min_openings and half_width <= 2.0:
                 decision = "precision"

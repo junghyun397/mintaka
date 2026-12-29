@@ -45,6 +45,9 @@ class Pos:
     def __hash__(self):
         return hash(self.__index)
 
+    def __str__(self) -> str:
+        return f"{chr(ord('a') + self.col)}{self.row + 1}"
+
     def __repr__(self):
         return f"Pos({self.__index})"
 

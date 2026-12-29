@@ -2,9 +2,7 @@
 /.venv
 /artifacts
 /target
-/sessions
 /.pnpm-store
 **/node_modules
 __pycache__
-/openings
 uv.lock
