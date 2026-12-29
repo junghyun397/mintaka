@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from rusty_renju_c import log
+from rusty_renju_c import RuleKind, log
 
 from . import arena
 from . import binary_manager
@@ -63,7 +63,7 @@ class CorePool:
             raise ValueError("affinity pools must contain distinct CPUs")
 
     @classmethod
-    def from_args(cls, args):
+    def from_args(cls, args: argparse.Namespace):
         if args.smt_affinity_pool:
             if sys.platform != "linux":
                 raise ValueError("--smt-affinity-pool requires Linux")
@@ -191,11 +191,9 @@ class ArenaWorker(ThreadingHTTPServer):
         super().server_close()
 
     def prepare(self, data):
-        sources = {
-            arena.Player(name): binary_manager.Source.from_json(source) if isinstance(source, dict) else source
-            for name, source in data["sources"].items()
-        }
-        paths = binary_manager.prepare_engines(sources, data["rule"], self.bin_lib)
+        sources = binary_manager.sources_from_json(data["sources"])
+        rule = RuleKind.parse(data["rule"])
+        paths = binary_manager.prepare_engines(sources, rule, self.bin_lib)
         engines = {}
         for name, path in paths.items():
             key = hashlib.sha256(path.encode()).hexdigest()
@@ -203,13 +201,13 @@ class ArenaWorker(ThreadingHTTPServer):
             engines[name] = key
         return engines
 
-    def config(self, data) -> arena.Config:
+    def config(self, data) -> arena.GameConfig:
         engines = data["engines"]
-        return arena.Config(argparse.Namespace(
+        return arena.GameConfig(
+            arena.GameSettings.from_json(data["settings"]),
             base_path=self.engines[engines["base_path"]],
             target_path=self.engines[engines["target_path"]],
-            **data["settings"],
-        ))
+        )
 
 
 class ArenaWorkerHandler(BaseHTTPRequestHandler):
@@ -270,7 +268,7 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
         priority = arena.Priority(data["priority"])
 
         scheduler = self.server.scheduler
-        with scheduler.submit(priority, config.args.cpus_per_pair, config.time_unit) as task:
+        with scheduler.submit(priority, config.game.cpus_per_pair, config.game.time_unit) as task:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.end_headers()

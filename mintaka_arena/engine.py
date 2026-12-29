@@ -39,7 +39,7 @@ class TimeUnit(StrEnum):
     NODES = auto()
 
 
-@dataclass(frozen=True)
+@dataclass
 class TimeManager:
     time_unit: TimeUnit
     total: int
@@ -51,12 +51,13 @@ class TimeManager:
         return MILLISECOND // MICROSECOND if self.time_unit == TimeUnit.CLOCK else 1
 
 
-@dataclass(frozen=True)
+@dataclass
 class EngineConfig:
     path: str
     params: str
     protocol: Protocol
     resource: TimeManager
+    init_commands: tuple[str, ...] = ()
 
     @contextmanager
     def spawn(self, opening: Opening, draw_in: int) -> Iterator[Engine]:
@@ -81,7 +82,9 @@ class Engine(ABC):
 
     def __init__(self, config: EngineConfig, *args: str):
         self.resource = config.resource
+        self.init_commands = config.init_commands
         self.remaining = self.resource.total * self.resource.scale
+        self.timeover = False
         self.process = subprocess.Popen(
             [config.path, *shlex.split(config.params), *args],
             stdin=subprocess.PIPE,
@@ -93,8 +96,8 @@ class Engine(ABC):
             start_new_session=True,
         )
 
-    def start(self) -> None:
-        pass
+    @abstractmethod
+    def start(self) -> None: ...
 
     def close(self) -> None:
         self.process.terminate()
@@ -124,8 +127,15 @@ class Engine(ABC):
 
     def gen(self) -> tuple[Pos | None, timedelta, int | None]:
         started = time.perf_counter_ns()
-        pos, knodes = self._search()
-        duration = elapsed_since(started)
+        try:
+            pos, knodes = self._search()
+        finally:
+            duration = elapsed_since(started)
+            if self.resource.time_unit == TimeUnit.CLOCK:
+                if self.resource.turn and duration > self.resource.turn * MILLISECOND:
+                    self.timeover = True
+                if self.resource.total and duration > self.remaining * MICROSECOND:
+                    self.timeover = True
 
         if self.resource.total:
             used = duration // MICROSECOND if self.resource.time_unit == TimeUnit.CLOCK else knodes
@@ -148,6 +158,12 @@ class MintakaEngine(Engine):
             "--history", opening.sequence,
             "--draw-in", str(draw_in),
         )
+
+    def start(self) -> None:
+        _ = self._command("version")
+
+        for command in self.init_commands:
+            self._command(command)
 
     def _command(self, command: str) -> str | None:
         self._send(command)
@@ -173,7 +189,7 @@ class MintakaEngine(Engine):
 
         raise EngineError(self, f"command: {command}, invalid response: {response!r}")
 
-    def _search(self) -> tuple[Pos | None, int | None]:
+    def _search(self) -> tuple[Pos | None, int]:
         response = self._command("gen")
         if response is None:
             raise EngineError(self, "engine gen failed")
@@ -181,9 +197,8 @@ class MintakaEngine(Engine):
         try:
             result = dict(field.strip().split("=", 1) for field in response.split(","))
             move = result["pos"]
-            nodes = result.get("nodes")
             pos = None if move == "none" else Pos.from_string(move)
-            knodes = int(nodes.removesuffix("K")) if nodes else None
+            knodes = int(result["knodes"])
         except (KeyError, ValueError, IndexError) as error:
             raise EngineError(self, f"invalid search result: {response}") from error
 
@@ -229,6 +244,9 @@ class PiskvorkEngine(Engine):
         self._send(f"INFO timeout_match {self.resource.total}")
         self._send(f"INFO timeout_turn {turn}")
 
+        for command in self.init_commands:
+            self._send(command)
+
     def close(self) -> None:
         with suppress(EngineError, subprocess.TimeoutExpired):
             self._send("END")
@@ -263,6 +281,9 @@ class PiskvorkEngine(Engine):
             self._send("BEGIN")
 
         response = self._response()
+        while self.init_commands and response.upper() == "OK":
+            response = self._response()
+
         try:
             x, y = map(int, response.split(","))
             return Pos.from_cartesian(y, x), None

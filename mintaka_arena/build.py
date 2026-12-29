@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
-from rusty_renju_c import RuleKind, log
+from rusty_renju_c import log
 
 from . import binary_manager
 
@@ -17,12 +17,11 @@ def main():
 
     log.configure("DEBUG")
 
-    rule = RuleKind[args.rule.upper()]
-
+    builds = binary_manager.parse_build_options(args)
     paths = {}
-    for player, source in binary_manager.prepare_sources(args).items():
+    for player, source in binary_manager.prepare_sources(builds).items():
         if isinstance(source, binary_manager.Source):
-            path = binary_manager.build_binary(source, rule=rule)
+            path = binary_manager.build_binary(source, args.rule)
         else:
             path = source
 
@@ -30,7 +29,7 @@ def main():
         paths[player] = path
 
     if args.manifest:
-        manifest = {"rule": args.rule, "engines": {player: str(path) for player, path in paths.items()}}
+        manifest = {"rule": args.rule.name, "engines": {player: str(path) for player, path in paths.items()}}
         args.manifest.write_text(json.dumps(manifest))
 
     return paths

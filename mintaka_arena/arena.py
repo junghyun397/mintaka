@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import argparse
 import os
-import random
 import re
-import secrets
 import time
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import timedelta
 from enum import StrEnum, auto
-from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from rusty_renju_c import Board, Color, Pos, RuleKind, log
+from rusty_renju_c import Board, Color, ForbiddenKind, Pos, RuleKind, log
 
 from .engine import MICROSECOND, EngineConfig, EngineError, Protocol, TimeManager, TimeUnit, elapsed_since
 
@@ -34,35 +31,57 @@ class Priority(StrEnum):
     LOW = auto()
 
 
-GAME_SETTINGS = (
-    "rule", "time_unit", "draw_in", "cpus_per_pair",
-    "base_protocol", "base_params", "base_time",
-    "target_protocol", "target_params", "target_time",
-)
-
-
-class Config:
-    def __init__(self, args):
-        self.args = args
-        self.engines: dict[Player, EngineConfig] = {}
-        self.time_unit = TimeUnit(args.time_unit)
-
-        for player in Player:
-            self.engines[player] = EngineConfig(
-                path=getattr(args, f"{player}_path"),
-                params=getattr(args, f"{player}_params"),
-                protocol=Protocol(getattr(args, f"{player}_protocol")),
-                resource=TimeManager(self.time_unit, *getattr(args, f"{player}_time")),
-            )
+@dataclass
+class PlayerSettings:
+    protocol: Protocol
+    params: str
+    time: tuple[int, int, int]
+    init_commands: tuple[str, ...] = ()
 
     @classmethod
-    def parse(cls, parser: argparse.ArgumentParser) -> Config:
-        try:
-            args = parser.parse_args()
-            args.workers = [parse_worker(value, args.time_unit) for value in args.workers]
-            return cls(args)
-        except ValueError as error:
-            parser.error(str(error))
+    def from_json(cls, data) -> PlayerSettings:
+        return cls(
+            protocol=Protocol(data["protocol"]),
+            params=data["params"],
+            time=tuple(data["time"]),
+            init_commands=tuple(data.get("init_commands", ())),
+        )
+
+    def engine(self, path: str, unit: TimeUnit) -> EngineConfig:
+        return EngineConfig(path, self.params, self.protocol, TimeManager(unit, *self.time), self.init_commands)
+
+
+@dataclass
+class GameSettings:
+    rule: RuleKind
+    time_unit: TimeUnit
+    draw_in: int
+    cpus_per_pair: int | None
+    base: PlayerSettings
+    target: PlayerSettings
+
+    def to_json(self):
+        return asdict(self) | {"rule": self.rule.name}
+
+    @classmethod
+    def from_json(cls, data) -> GameSettings:
+        return cls(
+            rule=RuleKind.parse(data["rule"]),
+            time_unit=TimeUnit(data["time_unit"]),
+            draw_in=data["draw_in"],
+            cpus_per_pair=data["cpus_per_pair"],
+            base=PlayerSettings.from_json(data["base"]),
+            target=PlayerSettings.from_json(data["target"]),
+        )
+
+
+class GameConfig:
+    def __init__(self, game: GameSettings, base_path: str, target_path: str):
+        self.game = game
+        self.engines = {
+            Player.BASE: game.base.engine(base_path, game.time_unit),
+            Player.TARGET: game.target.engine(target_path, game.time_unit),
+        }
 
 
 @dataclass
@@ -79,36 +98,55 @@ class Opening:
 
     @classmethod
     def from_json(cls, data) -> Opening:
-        return cls(Color[data["opener_color"]], data["sequence"], RuleKind[data["rule"]])
+        return cls(Color[data["opener_color"]], data["sequence"], RuleKind.parse(data["rule"]))
+
+
+class Termination(StrEnum):
+    FIVE_IN_A_ROW = auto()
+    FORBIDDEN_MOVE = auto()
+    BOARD_FULL = auto()
+    DRAW_AT = auto()
+    ENGINE_ERROR = auto()
+
+
+type TerminationRecord = tuple[Termination] | tuple[Termination, str]
 
 
 @dataclass
 class GameSnapshot:
     opener: Player
     winner: Player | None
+    termination: TerminationRecord
     total_duration: timedelta
     turn_duration: list[timedelta]
     turn_knodes: list[int | None]
+    timeover: bool
     history: str
 
     def to_json(self):
         return {
             "opener": self.opener,
             "winner": self.winner,
+            "termination": self.termination,
             "total_duration": self.total_duration // MICROSECOND,
             "turn_duration": [duration // MICROSECOND for duration in self.turn_duration],
             "turn_knodes": self.turn_knodes,
+            "timeover": self.timeover,
             "history": self.history,
         }
 
     @classmethod
     def from_json(cls, data) -> GameSnapshot:
+        reason, *detail = data["termination"]
+        termination = Termination(reason)
         return cls(
             opener=Player(data["opener"]),
             winner=Player(data["winner"]) if data["winner"] is not None else None,
+            termination=(termination, detail[0]) if detail else (termination,),
             total_duration=timedelta(microseconds=data["total_duration"]),
             turn_duration=[timedelta(microseconds=duration) for duration in data["turn_duration"]],
             turn_knodes=data["turn_knodes"],
+            timeover=data.get("timeover", False),
             history=data["history"],
         )
 
@@ -187,8 +225,31 @@ class GameResults:
         }
 
 
-def play_game(config: Config, opening: Opening, opener: Player) -> GameSnapshot:
-    draw_in = config.args.draw_in
+def forbidden_move(pos: Pos, kind: ForbiddenKind) -> TerminationRecord:
+    return Termination.FORBIDDEN_MOVE, f"{pos}: {kind.name.lower()}"
+
+
+def board_termination(board: Board, ply: int, draw_in: int) -> tuple[Color | None, TerminationRecord] | None:
+    state = board.describe()
+    if state.winner is not None:
+        return state.winner, (Termination.FIVE_IN_A_ROW,)
+    if board.is_full():
+        return None, (Termination.BOARD_FULL,)
+    if ply >= draw_in:
+        return None, (Termination.DRAW_AT,)
+
+    if board.rule != RuleKind.RENJU or state.player_color != Color.BLACK or state.five_pos[Color.BLACK]:
+        return None
+
+    for pos in state.five_pos[Color.WHITE]:
+        kind = state.field[pos.index]
+        if isinstance(kind, ForbiddenKind):
+            return Color.WHITE, forbidden_move(pos, kind)
+    return None
+
+
+def play_game(config: GameConfig, opening: Opening, opener: Player) -> GameSnapshot:
+    draw_in = config.game.draw_in
     moves = opening.moves()
     board = Board.from_history(moves, opening.rule)
     history = opening.sequence
@@ -200,6 +261,7 @@ def play_game(config: Config, opening: Opening, opener: Player) -> GameSnapshot:
     turn_duration = []
     turn_knodes: list[int | None] = []
     winner = None
+    termination: TerminationRecord = (Termination.DRAW_AT,)
 
     with ExitStack() as stack:
         engines = {
@@ -216,23 +278,24 @@ def play_game(config: Config, opening: Opening, opener: Player) -> GameSnapshot:
                 engine = engines[player]
                 pos, duration, knodes = engine.gen()
                 if pos is None:
-                    winner = player.flip()
-                    break
+                    raise EngineError(engine, "no move returned")
 
-                move = str(pos)
                 if not board.is_legal_move(pos):
-                    raise EngineError(engine, f"illegal move: {move}")
+                    item = board.describe().field[pos.index]
+                    if isinstance(item, ForbiddenKind):
+                        winner = player.flip()
+                        termination = forbidden_move(pos, item)
+                        break
+                    raise EngineError(engine, f"illegal move: {pos}")
 
                 board = board.set(pos)
-                history += move
+                history += str(pos)
                 turn_duration.append(duration)
                 turn_knodes.append(knodes)
 
-                if (color := board.winner) is not None:
-                    winner = players[color]
-                    break
-
-                if board.is_full() or ply == draw_in:
+                if outcome := board_termination(board, ply, draw_in):
+                    color, termination = outcome
+                    winner = players[color] if color is not None else None
                     break
 
                 engine.play(pos, own=True)
@@ -240,23 +303,29 @@ def play_game(config: Config, opening: Opening, opener: Player) -> GameSnapshot:
         except EngineError as error:
             loser = next(side for side, engine in engines.items() if engine is error.engine)
             winner = loser.flip()
+            termination = (Termination.ENGINE_ERROR, str(error))
             log.error("Arena engine failed", {"player": loser, "history": history, "error": error})
 
         log.debug("Game State", {"board": board})
         log.debug("Game History", {"history": history})
-        log.debug("Game Finished", {"base": colors[Player.BASE], "target": colors[Player.TARGET], "win": winner})
+        log.debug("Game Finished", {
+            "base": colors[Player.BASE], "target": colors[Player.TARGET],
+            "win": winner, "termination": termination,
+        })
 
     return GameSnapshot(
         opener=opener,
         winner=winner,
+        termination=termination,
         total_duration=elapsed_since(game_timer),
         turn_duration=turn_duration,
         turn_knodes=turn_knodes,
+        timeover=any(engine.timeover for engine in engines.values()),
         history=history,
     )
 
 
-def play_pair(config: Config, opening: Opening, cpus: list[int] | None) -> PairResult:
+def play_pair(config: GameConfig, opening: Opening, cpus: list[int] | None) -> PairResult:
     with ExitStack() as stack:
         if cpus:
             stack.callback(os.sched_setaffinity, 0, os.sched_getaffinity(0))
@@ -270,87 +339,9 @@ def play_pair(config: Config, opening: Opening, cpus: list[int] | None) -> PairR
         return PairResult(opening, snapshots)
 
 
-@dataclass
-class WorkerOptions:
-    address: str
-    count: int
-
-
-def parse_worker(value: str, time_unit: str) -> WorkerOptions:
-    from . import worker_manager
-
-    if value == "local" or value.startswith("local="):
-        count = int(value.split("=", 1)[1]) if "=" in value else os.cpu_count() or 1
-        return WorkerOptions("local", count)
-
-    url = urlsplit(value)
-    query = parse_qs(url.query)
-    address = urlunsplit((url.scheme, url.netloc, "", "", ""))
-    if "workers" in query:
-        count = int(query["workers"][0])
-    else:
-        count = worker_manager.request_json(address, f"/status/{time_unit}", timeout=3)
-
-    return WorkerOptions(address, count)
-
-
-def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
-    from . import binary_manager
-
-    parser = argparse.ArgumentParser()
-    binary_manager.add_build_arguments(parser)
-
-    parser.add_argument("--seed", type=int, default=secrets.randbits(42))
-
-    parser.add_argument("--workers", nargs="+", default=["local=2"],
-                        metavar="URL", help="http(s)://HOST:PORT?workers=N or local=N (default: local=2)")
-    parser.add_argument("--priority", type=str.lower, choices=list(Priority), default=Priority.NORMAL,
-                        help="remote scheduling priority (low is background only, default: normal)")
-    parser.add_argument("--timeout-start", type=float, help="engine preparation timeout in seconds")
-    parser.add_argument("--timeout-play", type=float, help="pair timeout in seconds, excluding queue time")
-
-    for player in Player:
-        parser.add_argument(f"--{player}-protocol", type=str.lower, choices=list(Protocol),
-                            default=Protocol.MINTAKA, help=f"defaults to mintaka, piskvork requires --{player}-path")
-        parser.add_argument(f"--{player}-params", type=str, default="")
-        parser.add_argument(f"--{player}-time", type=int, nargs=3, default=default_time,
-                            metavar=("TOTAL", "INCREMENT", "TURN"), help="in ms or thousands of nodes")
-
-    parser.add_argument("--openings-file", type=str, required=True)
-    parser.add_argument("--max-openings", type=int, default=100)
-    parser.add_argument("--shuffle_openings", type=bool, default=False)
-    parser.add_argument("--rotate_openings", type=bool, default=False)
-    parser.add_argument("--cpus-per-pair", type=int, help="CPUs allocated to each game pair")
-    parser.add_argument("--jsonl-path", type=str)
-
-    parser.add_argument("--time-unit", type=str.lower, choices=list(TimeUnit), default=TimeUnit.CLOCK)
-
-    parser.add_argument("--draw-in", type=int, default=201)
-
-    parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], default="INFO")
-
-    return parser
-
-
-def load_openings(config: Config) -> list[Opening]:
-    rule = RuleKind[config.args.rule.upper()]
-    with open(config.args.openings_file, "r") as openings_file:
-        openings = [
-            Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves), rule)
-            for line in openings_file
-            if (moves := POS_RE.findall(line.lower()))
-        ]
-
-    if not openings:
-        raise ValueError()
-
-    if len(openings) < config.args.max_openings:
-        repeats = config.args.max_openings // len(openings)
-        remainder = config.args.max_openings % len(openings)
-        openings = openings * repeats + openings[:remainder]
-
-    if config.args.shuffle_openings:
-        rng = random.Random(config.args.seed)
-        rng.shuffle(openings)
-
-    return openings
+def parse_openings(lines: Iterable[str], rule: RuleKind) -> list[Opening]:
+    return [
+        Opening(Color.BLACK if len(moves) % 2 == 0 else Color.WHITE, "".join(moves), rule)
+        for line in lines
+        if (moves := POS_RE.findall(line.lower()))
+    ]

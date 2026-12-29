@@ -1,9 +1,23 @@
+import argparse
 import math
 import signal
+from contextlib import closing
+from dataclasses import dataclass
 
 from rusty_renju_c import log
 
-from . import arena, worker_manager
+from . import arena
+from .run import Run, new_parser
+
+
+@dataclass
+class EloSettings:
+    min_openings: int
+    base_elo: float
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "EloSettings":
+        return cls(args.min_openings, args.base_elo)
 
 
 def calculate_elo(score: float) -> float:
@@ -24,42 +38,33 @@ def calculate_ci95(score: float, squared_errors: float, count: int) -> tuple[flo
 def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
-    parser = arena.new_parser([120000, 0, 5000])
+    parser = new_parser([120000, 0, 5000])
 
     parser.add_argument("--min-openings", type=int, default=100)
     parser.add_argument("--base-elo", type=float, default=1000.0)
-    parser.add_argument("--target-elo", type=float, default=1000.0)
 
-    config = arena.Config.parse(parser)
-    log.configure(config.args.log_level)
-    openings = arena.load_openings(config)
+    run, settings = Run.parse(parser, "elo", EloSettings.from_args, EloSettings)
+    run.save(settings)
 
     results = arena.GameResults()
     score = results.score
     squared_errors = 0.0
 
-    elo = {
-        arena.Player.BASE: config.args.base_elo,
-        arena.Player.TARGET: config.args.target_elo,
-    }
-
     decision = "complete"
     stats = {}
 
-    log.info(f"ELO Started [{config.args.min_openings}, {config.args.max_openings}]", {
-        "workers": sum(worker.count for worker in config.args.workers),
-        "base": config.args.base_elo,
-        "target": config.args.target_elo,
+    log.info(f"ELO Started [{settings.min_openings}, {run.max_openings}]", {
+        "base": settings.base_elo,
     })
 
-    with worker_manager.WorkerManager(config) as workers:
-        for pair_result in workers.results(openings):
+    with closing(run.results()) as pairs:
+        for pair_result in pairs:
             pair_score = results.add_pair(pair_result)
             squared_errors += (pair_score / 2.0 - score) ** 2
 
             score = results.score
             elo_delta = calculate_elo(score)
-            elo[arena.Player.TARGET] = elo[arena.Player.BASE] + elo_delta
+            target_elo = settings.base_elo + elo_delta
 
             lower, upper = calculate_ci95(score, squared_errors, results.pair_count)
             half_width = (upper - lower) / 2.0
@@ -67,23 +72,21 @@ def main():
             stats = {
                 **results.progress_stats(),
                 "delta": f"{elo_delta:+.2f}",
-                "elo": f"{elo[arena.Player.BASE]:.2f}-{elo[arena.Player.TARGET]:.2f}",
+                "elo": f"{settings.base_elo:.2f}-{target_elo:.2f}",
                 "ci95": f"[{lower:+.2f}, {upper:+.2f}]",
                 "ci95-hw": f"{half_width:.2f}",
             }
 
-            log.info(f"Pair Finished [{results.pair_count}/{config.args.max_openings}]", stats)
-            if config.args.jsonl_path is not None:
-                log.jsonl(config.args.jsonl_path, pair_result.to_json())
+            log.info(f"Pair Finished [{results.pair_count}/{run.max_openings}]", stats)
 
-            if results.pair_count >= config.args.min_openings and half_width <= 2.0:
+            if results.pair_count >= settings.min_openings and half_width <= 2.0:
                 decision = "precision"
                 break
 
     log.result({
         "decision": decision,
         "completed_openings": results.pair_count,
-        "max_openings": config.args.max_openings,
+        "max_openings": run.max_openings,
         **stats,
     })
 

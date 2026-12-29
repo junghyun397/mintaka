@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rusty_renju_c import RuleKind, log
@@ -28,7 +28,7 @@ def build_lock():
 
 
 def add_build_arguments(parser: argparse.ArgumentParser):
-    parser.add_argument("--rule", choices=[rule.name.title() for rule in RuleKind], default=RuleKind.RENJU.name.title())
+    parser.add_argument("--rule", type=RuleKind.parse, choices=list(RuleKind), default=RuleKind.RENJU)
     parser.add_argument("--bin-lib", default=".")
 
     for player in arena.Player:
@@ -66,7 +66,7 @@ def fetch(refs):
         git("fetch", "--", remote, f"+refs/heads/{branch}:refs/remotes/{ref}")
 
 
-@dataclass(frozen=True)
+@dataclass
 class Source:
     ref: str
     commit: str
@@ -89,11 +89,8 @@ class Source:
         return Path("artifacts/engines") / f"mintaka_text_protocol_{rule}-{self.key()}"
 
     def to_json(self):
-        return {
-            "ref": self.ref,
-            "commit": self.commit,
+        return asdict(self) | {
             "patch": base64.b64encode(self.patch).decode("ascii") if self.patch else None,
-            "features": list(self.features),
         }
 
     @classmethod
@@ -102,28 +99,59 @@ class Source:
         return cls(data["ref"], data["commit"], patch, tuple(data["features"]))
 
 
+type Sources = dict[arena.Player, Source | str]
+
+
+def sources_to_json(sources: Sources):
+    return {
+        player: source.to_json() if isinstance(source, Source) else source
+        for player, source in sources.items()
+    }
+
+
+def sources_from_json(data) -> Sources:
+    return {
+        arena.Player(name): Source.from_json(source) if isinstance(source, dict) else source
+        for name, source in data.items()
+    }
+
+
+@dataclass
+class BuildOptions:
+    path: str | None
+    ref: str | None
+    patch: str | None
+    features: str
+
+
+def parse_build_options(args: argparse.Namespace) -> dict[arena.Player, BuildOptions]:
+    return {
+        arena.Player.BASE: BuildOptions(args.base_path, args.base_ref, args.base_patch, args.base_features),
+        arena.Player.TARGET: BuildOptions(args.target_path, args.target_ref, args.target_patch, args.target_features),
+    }
+
+
 @build_lock()
-def prepare_sources(args) -> dict[arena.Player, Source | str]:
+def prepare_sources(options: dict[arena.Player, BuildOptions]) -> Sources:
     refs = {
-        player: parse_ref(getattr(args, f"{player}_ref") or "origin/master")
-        for player in arena.Player
-        if not getattr(args, f"{player}_path")
+        player: parse_ref(build.ref or "origin/master")
+        for player, build in options.items()
+        if not build.path
     }
     fetch(ref for ref, _ in refs.values())
 
-    sources = {}
-    for player in arena.Player:
-        if path := getattr(args, f"{player}_path"):
-            sources[player] = path
+    sources: Sources = {}
+    for player, build in options.items():
+        if build.path:
+            sources[player] = build.path
             continue
 
         ref, commit = refs[player]
         commit = resolve_commit(commit or f"refs/remotes/{ref}")
         git("merge-base", "--is-ancestor", commit, f"refs/remotes/{ref}")
-        patch = getattr(args, f"{player}_patch")
-        patch_data = Path(patch).read_bytes() if patch else None
+        patch_data = Path(build.patch).read_bytes() if build.patch else None
         features = tuple(sorted(set(filter(None, (
-            value.strip() for value in getattr(args, f"{player}_features", "").split(",")
+            value.strip() for value in build.features.split(",")
         )))))
         sources[player] = Source(ref, commit, patch_data or None, features)
 
@@ -164,10 +192,9 @@ def build_binary(source: Source, rule: RuleKind) -> Path:
     return cached
 
 
-def prepare_engines(sources: dict[arena.Player, Source | str], rule: str, bin_lib: str) -> dict[str, str]:
-    rule_kind = RuleKind[rule.upper()]
+def prepare_engines(sources: Sources, rule: RuleKind, bin_lib: str) -> dict[str, str]:
     root = Path(bin_lib).resolve()
     return {
-        f"{player}_path": str(build_binary(source, rule_kind) if isinstance(source, Source) else root / source)
+        f"{player}_path": str(build_binary(source, rule) if isinstance(source, Source) else root / source)
         for player, source in sources.items()
     }

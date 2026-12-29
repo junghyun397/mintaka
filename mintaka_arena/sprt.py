@@ -1,9 +1,25 @@
+import argparse
 import math
 import signal
+from contextlib import closing
+from dataclasses import dataclass
 
 from rusty_renju_c import log
 
-from . import arena, worker_manager
+from . import arena
+from .run import Run, new_parser
+
+
+@dataclass
+class SprtSettings:
+    elo0: float
+    elo1: float
+    alpha: float
+    beta: float
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "SprtSettings":
+        return cls(args.elo0, args.elo1, args.alpha, args.beta)
 
 
 def score_from_elo(elo: float) -> float:
@@ -45,19 +61,18 @@ def calculate_llr(pentanomial: list[int], elo0: float, elo1: float) -> float:
 def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
 
-    parser = arena.new_parser([30_000, 300, 0])
+    parser = new_parser([30_000, 300, 0])
 
     parser.add_argument("--elo0", type=float, default=0.0)
     parser.add_argument("--elo1", type=float, default=10.0)
     parser.add_argument("--alpha", type=float, default=0.12)
     parser.add_argument("--beta", type=float, default=0.12)
 
-    config = arena.Config.parse(parser)
-    log.configure(config.args.log_level)
-    openings = arena.load_openings(config)
+    run, settings = Run.parse(parser, "sprt", SprtSettings.from_args, SprtSettings)
+    run.save(settings)
 
-    lower = math.log(config.args.beta) - math.log1p(-config.args.alpha)
-    upper = math.log1p(-config.args.beta) - math.log(config.args.alpha)
+    lower = math.log(settings.beta) - math.log1p(-settings.alpha)
+    upper = math.log1p(-settings.beta) - math.log(settings.alpha)
 
     results = arena.GameResults()
 
@@ -65,25 +80,22 @@ def main():
     stats = {}
 
     bounds = f"[{lower:.3f}, {upper:.3f}]"
-    log.info(f"SPRT Started [0, {config.args.max_openings}]", {
-        "workers": sum(worker.count for worker in config.args.workers),
+    log.info(f"SPRT Started [0, {run.max_openings}]", {
         "bounds": bounds,
-        "elo": f"[{config.args.elo0:g}, {config.args.elo1:g}]",
+        "elo": f"[{settings.elo0:g}, {settings.elo1:g}]",
     })
 
-    with worker_manager.WorkerManager(config) as workers:
-        for pair_result in workers.results(openings):
+    with closing(run.results()) as pairs:
+        for pair_result in pairs:
             results.add_pair(pair_result)
-            llr = calculate_llr(results.pentanomial, config.args.elo0, config.args.elo1)
+            llr = calculate_llr(results.pentanomial, settings.elo0, settings.elo1)
 
             stats = {
                 **results.progress_stats(),
                 "llr": f"{llr:.3f}",
             }
 
-            log.info(f"Pair Finished [{results.pair_count}/{config.args.max_openings}]", stats)
-            if config.args.jsonl_path is not None:
-                log.jsonl(config.args.jsonl_path, pair_result.to_json())
+            log.info(f"Pair Finished [{results.pair_count}/{run.max_openings}]", stats)
 
             if llr <= lower:
                 decision = "rejected"
@@ -95,8 +107,8 @@ def main():
     log.result({
         "decision": decision,
         "completed_openings": results.pair_count,
-        "max_openings": config.args.max_openings,
-        "elo": f"({config.args.elo0:g}, {config.args.elo1:g})",
+        "max_openings": run.max_openings,
+        "elo": f"({settings.elo0:g}, {settings.elo1:g})",
         "bounds": bounds,
         **stats,
     })

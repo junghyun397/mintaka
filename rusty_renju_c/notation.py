@@ -68,6 +68,13 @@ class RuleKind(Enum):
     GOMOKU = 1
     FREESTYLE = 2
 
+    @classmethod
+    def parse(cls, value: str) -> RuleKind:
+        try:
+            return cls[value.upper()]
+        except KeyError:
+            raise ValueError(value) from None
+
     def __str__(self) -> str:
         return self.name.lower()
 

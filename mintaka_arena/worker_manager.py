@@ -1,4 +1,3 @@
-import argparse
 import json
 import os
 import signal
@@ -12,11 +11,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from queue import Queue
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from rusty_renju_c import log
 
 from . import arena
 from . import binary_manager
+from .engine import TimeUnit
 
 
 def request(address, path, data=None, timeout=None):
@@ -37,8 +38,39 @@ Play = Callable[[arena.Opening], arena.PairResult]
 
 
 @dataclass
+class WorkerOptions:
+    address: str
+    count: int
+
+
+def parse_worker(value: str, time_unit: TimeUnit) -> WorkerOptions:
+    if value == "local" or value.startswith("local="):
+        count = int(value.split("=", 1)[1]) if "=" in value else os.cpu_count() or 1
+        return WorkerOptions("local", count)
+
+    url = urlsplit(value)
+    query = parse_qs(url.query)
+    address = urlunsplit((url.scheme, url.netloc, "", "", ""))
+    if "workers" in query:
+        count = int(query["workers"][0])
+    else:
+        count = request_json(address, f"/status/{time_unit}", timeout=3)
+
+    return WorkerOptions(address, count)
+
+
+@dataclass
+class WorkerSettings:
+    workers: tuple[str, ...]
+    priority: arena.Priority
+    timeout_start: float | None
+    timeout_play: float | None
+    bin_lib: str
+
+
+@dataclass
 class Worker:
-    options: arena.WorkerOptions
+    options: WorkerOptions
     play: Play
     active: int = 0
 
@@ -69,8 +101,8 @@ def finish_on_interrupt():
         raise KeyboardInterrupt
 
 
-def local_player(config: arena.Config, concurrency: int) -> Play:
-    count = config.args.cpus_per_pair
+def local_player(config: arena.GameConfig, concurrency: int) -> Play:
+    count = config.game.cpus_per_pair
     if sys.platform != "linux" or count is None:
         return partial(arena.play_pair, config, cpus=None)
 
@@ -89,25 +121,29 @@ def local_player(config: arena.Config, concurrency: int) -> Play:
     return play
 
 
-def remote_player(address: str, sources, settings, args, stopping: threading.Event) -> Play:
+def remote_player(
+    address: str,
+    workers: WorkerSettings,
+    game: arena.GameSettings,
+    sources: binary_manager.Sources,
+    stopping: threading.Event,
+) -> Play:
+    settings = game.to_json()
     engines = request_json(address, "/prepare", {
-        "rule": args.rule,
-        "sources": {
-            player: source.to_json() if isinstance(source, binary_manager.Source) else source
-            for player, source in sources.items()
-        },
-    }, timeout=args.timeout_start)
+        "rule": game.rule.name,
+        "sources": binary_manager.sources_to_json(sources),
+    }, timeout=workers.timeout_start)
 
     def play(opening: arena.Opening) -> arena.PairResult:
         data = {
             "engines": engines,
             "settings": settings,
-            "priority": args.priority,
+            "priority": workers.priority,
             "opening": opening.to_json(),
-            "timeout": args.timeout_play,
+            "timeout": workers.timeout_play,
         }
 
-        with request(address, "/play", data, args.timeout_play) as response:
+        with request(address, "/play", data, workers.timeout_play) as response:
             for line in response:
                 result = json.loads(line)
                 if "status" in result:
@@ -125,20 +161,20 @@ def remote_player(address: str, sources, settings, args, stopping: threading.Eve
 
 
 class WorkerManager:
-    def __init__(self, config: arena.Config):
-        self.config = config
+    def __init__(self, settings: WorkerSettings, game: arena.GameSettings, sources: binary_manager.Sources):
+        self.settings = settings
+        self.game = game
+        self.sources = sources
         self.workers: list[Worker] = []
         self.stopping = threading.Event()
 
     def __enter__(self):
-        args = self.config.args
-        options = {worker.address: worker for worker in args.workers}
-        sources = binary_manager.prepare_sources(args)
-        settings = {name: getattr(args, name) for name in arena.GAME_SETTINGS}
+        workers = (parse_worker(value, self.game.time_unit) for value in self.settings.workers)
+        options = {worker.address: worker for worker in workers}
 
         with ThreadPoolExecutor(max_workers=len(options)) as executor:
             starts = [
-                executor.submit(self.prepare, worker, sources, settings)
+                executor.submit(self.prepare, worker)
                 for worker in options.values()
             ]
             for future in starts:
@@ -149,7 +185,9 @@ class WorkerManager:
         if not self.workers:
             raise RuntimeError("no arena workers remaining")
 
-        self.executor = ThreadPoolExecutor(max_workers=sum(worker.options.count for worker in self.workers))
+        count = sum(worker.options.count for worker in self.workers)
+        log.info("Arena ready", {"workers": count})
+        self.executor = ThreadPoolExecutor(max_workers=count)
         return self
 
     @finish_on_interrupt()
@@ -157,15 +195,14 @@ class WorkerManager:
         self.stopping.set()
         self.executor.shutdown(wait=True, cancel_futures=True)
 
-    def prepare(self, options: arena.WorkerOptions, sources, settings) -> Worker | None:
-        args = self.config.args
+    def prepare(self, options: WorkerOptions) -> Worker | None:
         if options.address == "local":
-            engines = binary_manager.prepare_engines(sources, args.rule, args.bin_lib)
-            config = arena.Config(argparse.Namespace(**settings, **engines))
+            engines = binary_manager.prepare_engines(self.sources, self.game.rule, self.settings.bin_lib)
+            config = arena.GameConfig(self.game, **engines)
             play = local_player(config, options.count)
         else:
             try:
-                play = remote_player(options.address, sources, settings, args, self.stopping)
+                play = remote_player(options.address, self.settings, self.game, self.sources, self.stopping)
             except Exception as error:
                 log.warning("Arena skipping", {"address": options.address, "error": error})
                 return None
@@ -174,7 +211,7 @@ class WorkerManager:
         return Worker(options, play)
 
     def results(self, openings: list[arena.Opening]) -> Iterator[arena.PairResult]:
-        remaining = deque(range(self.config.args.max_openings))
+        remaining = deque(range(len(openings)))
         pending: dict[Future[arena.PairResult], tuple[Worker, int]] = {}
         completed: dict[int, arena.PairResult] = {}
         next_result = 0
