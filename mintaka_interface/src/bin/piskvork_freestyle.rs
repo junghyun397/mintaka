@@ -4,5 +4,5 @@
 mod piskvork;
 
 fn main() -> Result<(), impl std::error::Error> {
-    piskvork::entry::<{ rusty_renju::notation::rule::RuleKind::Freestyle }>()
+    piskvork::piskvork_protocol::<{ rusty_renju::notation::rule::RuleKind::Freestyle }>()
 }

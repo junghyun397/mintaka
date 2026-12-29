@@ -4,5 +4,5 @@
 mod text_protocol;
 
 fn main() -> Result<(), impl std::error::Error> {
-    text_protocol::entry::<{ rusty_renju::notation::rule::RuleKind::Freestyle }>()
+    text_protocol::text_protocol::<{ rusty_renju::notation::rule::RuleKind::Freestyle }>()
 }

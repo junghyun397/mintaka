@@ -7,7 +7,6 @@ use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
 
 pub struct Params<const R: RuleKind> {
-    pub command_sequence: Option<String>,
     pub game_state: Option<GameState<R>>,
     pub config: Config,
 }
@@ -27,7 +26,6 @@ impl<const R: RuleKind> Params<R> {
         let mut time_total = None;
         let mut time_increment = None;
         let mut time_turn = None;
-        let mut command_sequence = None;
         let mut config = Config::default();
 
         config.workers = std::thread::available_parallelism()
@@ -82,9 +80,6 @@ impl<const R: RuleKind> Params<R> {
                 "--pondering" => {
                     config.pondering = true;
                 }
-                "--command-sequence" => {
-                    command_sequence = Some(args.next().ok_or("command sequence not provided.")?);
-                }
                 _ => return Err(format!("unknown option: {arg}")),
             }
         }
@@ -110,7 +105,6 @@ impl<const R: RuleKind> Params<R> {
         }
 
         Ok(Self {
-            command_sequence,
             game_state,
             config: config.validate().map_err(|error| error.to_string())?,
         })

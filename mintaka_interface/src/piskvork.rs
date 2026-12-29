@@ -1,13 +1,13 @@
 use mintaka::config::{Config, SearchObjective};
-use mintaka::game_agent::{ComputingResource, GameAgent, GameError};
-use mintaka::game_state::GameState;
+use mintaka::game_agent::{ComputingResource, GameError};
+use mintaka::game_state::{GameState, GameStateData};
 use mintaka::memo::transposition_table::TranspositionTable;
 use mintaka::protocol::command::Command;
 use mintaka::protocol::nodes::Nodes;
-use mintaka::protocol::response::{CallBackResponseSender, Response};
+use mintaka::protocol::response::Response;
 use mintaka::protocol::time::{TimeUnit, TimeValue};
 use mintaka::protocol::timer::Timer;
-use mintaka_interface::message::{ConfigCommand, Message, MessageCommand, MessagePacket, MessageSender, StatusCommand};
+use mintaka_interface::session::{ConfigCommand, Session};
 use rusty_renju::board::Board;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
@@ -15,19 +15,274 @@ use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
 use rusty_renju::utils::empty::Empty;
-use std::convert::Into;
-use std::error::Error;
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
-
-pub fn entry<const R: RuleKind>() -> Result<(), impl Error> {
-    piskvork_protocol::<R>()
-}
+use std::time::Duration;
 
 const PROTOCOL_MARGIN_IN_MS: u64 = 30;
 const ENGINE_SYSTEM_MEMORY: ByteSize = ByteSize::from_mib(64);
+
+enum PiskvorkCommand {
+    Start,
+    Begin,
+    Info(ConfigCommand),
+    MaxMemory(Option<ByteSize>),
+    Board(Box<GameStateData>),
+    YxBoard(Box<GameStateData>),
+    Turn(Pos),
+    Takeback,
+    About,
+    ShowForbid,
+}
+
+pub fn piskvork_protocol<const R: RuleKind>() -> Result<(), GameError> {
+    let aborted = Arc::new(AtomicBool::new(false));
+    let mut session = Session::<R>::new(Presets::FASTGAME, GameState::empty(), aborted.clone(), print_response);
+    let (sender, receiver) = mpsc::channel();
+
+    spawn_command_listener::<R>(aborted, sender);
+
+    for command in receiver {
+        match execute_command(&mut session, command) {
+            Ok(Some(response)) => stdio_out(Ok(response)),
+            Ok(None) => {}
+            Err(err) => stdio_out(Err(PiskvorkError::Error(err.to_string()))),
+        }
+    }
+
+    Ok(())
+}
+
+fn spawn_command_listener<const R: RuleKind>(
+    aborted: Arc<AtomicBool>,
+    sender: mpsc::Sender<PiskvorkCommand>,
+) {
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut reader = stdin.lock();
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+
+            line.make_ascii_uppercase();
+
+            match line.trim() {
+                "END" => std::process::exit(0),
+                "STOP" | "YXSTOP" => aborted.store(true, Ordering::Relaxed),
+                line => match parse_command::<R>(line, &mut reader) {
+                    Ok(Some(command)) => sender.send(command).unwrap(),
+                    Ok(None) => {}
+                    Err(error) => stdio_out(Err(error)),
+                },
+            }
+        }
+    });
+}
+
+// https://plastovicka.github.io/protocl2en.htm
+// https://github.com/accreator/Yixin-protocol/blob/master/protocol.pdf
+fn parse_command<const R: RuleKind>(
+    line: &str,
+    reader: &mut impl BufRead,
+) -> Result<Option<PiskvorkCommand>, PiskvorkError> {
+    let mut args = line.split_whitespace();
+    let command = args.next().ok_or(PiskvorkError::Error("command not provided".to_string()))?;
+
+    let command = match command {
+        // basic commands
+        "START" => {
+            let size: usize = args
+                .next()
+                .ok_or(PiskvorkError::Error("missing size token.".to_string()))?
+                .parse()
+                .map_err(|_| PiskvorkError::Error("size parsing failed.".to_string()))?;
+
+            if size != pos::U_BOARD_WIDTH {
+                return Err(PiskvorkError::Error("unsupported size".to_string()));
+            }
+
+            PiskvorkCommand::Start
+        }
+        "BEGIN" => PiskvorkCommand::Begin,
+        "INFO" => {
+            match args.next() {
+                Some(key @ ("TIMEOUT_MATCH" | "TIME_LEFT" | "TIMEOUT_TURN")) => {
+                    let time = parse_time(args.next())
+                        .map_err(|_| PiskvorkError::Error("invalid time value".to_string()))?;
+                    let limit = (time != 0).then_some(time.saturating_sub(PROTOCOL_MARGIN_IN_MS));
+
+                    PiskvorkCommand::Info(match key {
+                        "TIMEOUT_TURN" => ConfigCommand::TurnTime(limit),
+                        _ => ConfigCommand::TotalTime(limit),
+                    })
+                }
+                Some("MAX_MEMORY") => {
+                    let bytes = args.next().and_then(|value| value.parse::<u64>().ok())
+                        .ok_or_else(|| PiskvorkError::Error("invalid memory value".to_string()))?;
+                    let limit = (bytes != 0).then_some(ByteSize::from_bytes(bytes));
+
+                    if limit.is_some_and(|size| size <= ENGINE_SYSTEM_MEMORY) {
+                        return Err(PiskvorkError::Error("invalid memory value".to_string()));
+                    }
+
+                    PiskvorkCommand::MaxMemory(limit)
+                }
+                Some("THREAD_NUM") => {
+                    let workers = args.next().and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| PiskvorkError::Error("invalid thread value".to_string()))?;
+
+                    PiskvorkCommand::Info(ConfigCommand::Workers((workers != 0).then_some(workers)))
+                }
+                Some("RULE") => {
+                    let rule = match args.next().and_then(|value| value.parse::<usize>().ok()) {
+                        Some(0) => RuleKind::Freestyle,
+                        Some(1) => RuleKind::Gomoku,
+                        Some(2 | 4) => RuleKind::Renju,
+                        Some(_) => return Err(PiskvorkError::Unknown),
+                        None => return Err(PiskvorkError::Error("invalid rule value".to_string())),
+                    };
+
+                    if rule != R {
+                        return Err(PiskvorkError::Error("unsupported rule".to_string()));
+                    }
+
+                    return Ok(None);
+                }
+                _ => return Ok(None),
+            }
+        }
+        "BOARD" | "YXBOARD" => {
+            const DONE_TOKEN: &str = "DONE";
+
+            let mut sequence = vec![];
+
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                reader.read_line(&mut buf)
+                    .map_err(|_| PiskvorkError::Error("failed to stdio".to_string()))?;
+
+                if buf.trim() == DONE_TOKEN {
+                    break;
+                }
+
+                let [x, y, color]: [&str; 3] = buf
+                    .trim()
+                    .split(',')
+                    .collect::<Vec<&str>>()
+                    .try_into()
+                    .map_err(|_| PiskvorkError::Error("coordinate parsing failed".to_string()))?;
+
+                let pos = parse_pos(x, y)?;
+
+                match color {
+                    "1" => sequence.push((pos, true)),
+                    "2" => sequence.push((pos, false)),
+                    "3" => {},
+                    &_ => return Err(PiskvorkError::Error("unknown color token".to_string()))
+                }
+            }
+
+            let own_color = sequence.first()
+                .map(|&(_, own)| if own { Color::Black } else { Color::White })
+                .unwrap_or(Color::Black);
+
+            let mut game_state = GameState::<R>::empty();
+
+            for (pos, own) in sequence {
+                if own != (game_state.board.player == own_color) {
+                    game_state.pass_mut();
+                }
+
+                if !game_state.board.is_legal_move(pos) {
+                    return Err(PiskvorkError::Error("illegal move".to_string()));
+                }
+
+                game_state.play_mut(pos);
+            }
+
+            let state = Box::new((&game_state).into());
+
+            match command {
+                "BOARD" => PiskvorkCommand::Board(state),
+                _ => PiskvorkCommand::YxBoard(state),
+            }
+        }
+        "TURN" => PiskvorkCommand::Turn(parse_command_pos(&mut args)?),
+        "RECTSTART" => return Err(PiskvorkError::Error("rectangular board is not supported".to_string())),
+        "RESTART" => PiskvorkCommand::Start,
+        "TAKEBACK" => {
+            parse_command_pos(&mut args)?;
+            PiskvorkCommand::Takeback
+        }
+        "ABOUT" => PiskvorkCommand::About,
+        "YXSHOWFORBID" => PiskvorkCommand::ShowForbid,
+        _ => return Err(PiskvorkError::Unknown),
+    };
+
+    Ok(Some(command))
+}
+
+fn execute_command<const R: RuleKind>(
+    session: &mut Session<R>,
+    command: PiskvorkCommand,
+) -> Result<Option<PiskvorkResponse>, GameError> {
+    let response = match command {
+        PiskvorkCommand::Start => {
+            session.command(Command::Clear)?;
+            PiskvorkResponse::Ok
+        }
+        PiskvorkCommand::Begin => generate_and_play(session)?,
+        PiskvorkCommand::Info(config) => {
+            session.configure(config)?;
+            return Ok(None);
+        }
+        PiskvorkCommand::MaxMemory(max_size) => {
+            let size = tt_size(session.initial_timer(), max_size);
+            session.configure(ConfigCommand::ResizeTT(size))?;
+
+            PiskvorkResponse::Message(format!("tt-size={} KiB", size.kib()))
+        }
+        PiskvorkCommand::Board(state) => {
+            session.command(Command::Init(state))?;
+            generate_and_play(session)?
+        }
+        PiskvorkCommand::YxBoard(state) => {
+            session.command(Command::Init(state))?;
+            return Ok(None);
+        }
+        PiskvorkCommand::Turn(pos) => {
+            if let Some(result) = session.play(pos.into())?.result {
+                return Ok(Some(PiskvorkResponse::Message(result.to_string())));
+            }
+
+            generate_and_play(session)?
+        }
+        PiskvorkCommand::Takeback => {
+            session.undo()?;
+            PiskvorkResponse::Ok
+        }
+        PiskvorkCommand::About => PiskvorkResponse::About(format!(
+            "name=\"mintaka\", author=\"JeongHyeon Choi\", version=\"{}\", country=\"KOR\"",
+            mintaka::VERSION,
+        )),
+        PiskvorkCommand::ShowForbid => {
+            let board = &session.state().board;
+            let positions = board.is_player_renju_black().then(||
+                board.patterns.forbidden_field.iter_hot_pos().collect()
+            );
+
+            PiskvorkResponse::Forbid(positions)
+        }
+    };
+
+    Ok(Some(response))
+}
 
 enum PiskvorkError {
     Error(String),
@@ -104,365 +359,51 @@ fn print_response(response: Response) {
     stdio_out(Ok(PiskvorkResponse::Debug(response)));
 }
 
-fn piskvork_protocol<const R: RuleKind>() -> Result<(), impl Error> {
-    let aborted = Arc::new(AtomicBool::new(false));
+fn generate_and_play<const R: RuleKind>(session: &mut Session<R>) -> Result<PiskvorkResponse, GameError> {
+    let best = session.launch(SearchObjective::Best);
+    let pos = best.best_move.ok()
+        .unwrap_or_else(|| alternative_resign_move(&session.state().board));
 
-    let mut config = Presets::FASTGAME;
+    session.play(pos.into())?;
+    session.apply_turn(&best);
 
-    let mut game_agent = GameAgent::<R>::new(config);
-
-    let mut timer = config.initial_timer;
-
-    let (message_sender, message_receiver) = {
-        let (tx, rx) = mpsc::channel();
-        (MessageSender::new(tx), rx)
-    };
-
-    spawn_command_listener::<R>(aborted.clone(), message_sender);
-
-    for MessagePacket { message, ack } in message_receiver {
-        match message {
-            Message::Command(command) => {
-                let command = command.into_command(&config, game_agent.state().board.hash_key);
-
-                let result = game_agent.command(command);
-
-                if let Err(err) = result {
-                    stdio_out(Err(PiskvorkError::Error(err.to_string())));
-                    continue;
-                }
-            }
-            Message::Launch { objective, apply, .. } => {
-                let best_move = game_agent.launch::<Instant>(
-                    config,
-                    timer,
-                    objective,
-                    CallBackResponseSender::new(print_response),
-                    Arc::new(AtomicU32::new(0)),
-                    aborted.clone(),
-                );
-
-                let best_pos = best_move.best_move.ok()
-                    .unwrap_or_else(|| alternative_resign_move(&game_agent.state().board));
-
-                if apply {
-                    let result = game_agent.command(Command::Play {
-                        hash: game_agent.state().board.hash_key,
-                        pos: best_pos.into(),
-                        draw_in: config.draw_in,
-                    });
-
-                    match result {
-                        Ok(_) => {
-                            timer.consume(TimeValue::from_duration(best_move.time_elapsed))
-                        }
-                        Err(err) => {
-                            stdio_out(Err(PiskvorkError::Error(err.to_string())));
-                            continue;
-                        }
-                    }
-                }
-
-                stdio_out(Ok(PiskvorkResponse::Pos(best_pos)));
-            }
-            Message::Config(ConfigCommand::TotalTime(total)) => {
-                timer.total_remaining = total.map(|total| TimeValue::from_input_in_1k_or_ms(total, TimeUnit::Clock));
-            }
-            Message::Config(ConfigCommand::IncrementTime(increment)) => {
-                let increment = TimeValue::from_input_in_1k_or_ms(increment, TimeUnit::Clock);
-
-                config.initial_timer.increment = increment;
-                timer.increment = increment;
-            }
-            Message::Config(ConfigCommand::TurnTime(turn)) => {
-                let turn = turn.map(|turn| TimeValue::from_input_in_1k_or_ms(turn, TimeUnit::Clock));
-
-                config.initial_timer.turn = turn;
-                timer.turn = turn
-            }
-            Message::Config(ConfigCommand::Workers(workers)) => {
-                config.workers = workers.unwrap_or_else(||
-                    std::thread::available_parallelism().map_or_else(|_| 1, |n| n.get()) as u32
-                );
-            }
-            Message::Config(ConfigCommand::MaxMemory(max_size)) => {
-                const GENERAL_KNPMS: Nodes = Nodes::from_in_1k(2);
-
-                let optimal_size = config.initial_timer.turn
-                    .or_else(|| config.initial_timer.total_remaining.map(|time| time / 20))
-                    .map(|time| {
-                        let nodes = match config.initial_timer.time_unit {
-                            TimeUnit::Clock => GENERAL_KNPMS * time.to_duration().as_millis() as u32,
-                            TimeUnit::Nodes => time.to_nodes()
-                        };
-
-                        TranspositionTable::optimal_size(nodes)
-                    });
-
-                let size = match (optimal_size, max_size) {
-                    (Some(optimal), Some(max)) => optimal.min(max - ENGINE_SYSTEM_MEMORY),
-                    (Some(size), None) => size,
-                    (None, Some(max)) => max - ENGINE_SYSTEM_MEMORY,
-                    (None, None) => ByteSize::from_mib(2048)
-                };
-
-                stdio_out(Ok(PiskvorkResponse::Message(format!("tt-size={} KiB", size.kib()))));
-
-                let _ = game_agent.command(Command::RebuildTT(size));
-            }
-            Message::Config(ConfigCommand::ResizeTT(_)) => unreachable!(),
-            Message::Config(ConfigCommand::TimeUnit(_)) => unreachable!(),
-            Message::Config(ConfigCommand::MaxDepth(_)) => unreachable!(),
-            Message::Status(status_command) => {
-                match status_command {
-                    StatusCommand::Forbid => {
-                        let positions = game_agent.state().board.is_player_renju_black().then(||
-                            game_agent.state().board.patterns.forbidden_field.iter_hot_pos().collect()
-                        );
-
-                        stdio_out(Ok(PiskvorkResponse::Forbid(positions)));
-                    }
-                    StatusCommand::Version => {
-                        stdio_out(Ok(PiskvorkResponse::About(
-                            format!(
-                                "name=\"mintaka\", author=\"JeongHyeon Choi\", version=\"{}\", country=\"KOR\"",
-                                mintaka::VERSION,
-                            )
-                        )));
-                    }
-                    StatusCommand::Board { .. } => unreachable!(),
-                    StatusCommand::History => unreachable!(),
-                    StatusCommand::Time => unreachable!(),
-                }
-
-                continue;
-            }
-        }
-
-        if ack {
-            stdio_out(Ok(PiskvorkResponse::Ok));
-        }
-    }
-
-    Ok::<(), GameError>(())
+    Ok(PiskvorkResponse::Pos(pos))
 }
 
-// https://plastovicka.github.io/protocl2en.htm
-// https://github.com/accreator/Yixin-protocol/blob/master/protocol.pdf
-fn match_command<const R: RuleKind>(
-    aborted: &Arc<AtomicBool>,
-    message_sender: &MessageSender,
-    line: String,
-    reader: &mut impl BufRead,
-) -> Result<(), PiskvorkError> {
-    let mut args = line.split(' ').into_iter();
+fn alternative_resign_move<const R: RuleKind>(board: &Board<R>) -> Pos {
+    let resign_move = if board.is_player_renju_black() {
+        let white_fives = board.patterns.five_pos[Color::White];
 
-    let Some(command) = args.next() else {
-        return Err(PiskvorkError::Error("command not provided".to_string()))
+        board.patterns.forbidden_field.iter_hot_pos()
+            .find(|&pos| white_fives.contains(&pos.into()))
+            .or_else(|| white_fives.into_iter().find_map(MaybePos::ok))
+    } else {
+        board.patterns.five_pos[board.player].into_iter().find_map(MaybePos::ok)
     };
 
-    match command {
-        // basic commands
-        "START" => {
-            let size: usize = args
-                .next()
-                .ok_or(PiskvorkError::Error("missing size token.".to_string()))?
-                .parse()
-                .map_err(|_| PiskvorkError::Error("size parsing failed.".to_string()))?;
-
-            if size == pos::U_BOARD_WIDTH {
-                message_sender.command(MessageCommand::Command(Command::Clear), true);
-            } else {
-                return Err(PiskvorkError::Error("unsupported size".to_string()));
-            }
-        }
-        "BEGIN" => {
-            message_sender.launch(SearchObjective::Best, true, false);
-        }
-        "INFO" => {
-            match args.next().map(str::to_lowercase).as_deref() {
-                Some("timeout_match") | Some("time_left") => {
-                    if let Ok(time) = parse_time(args.next()) {
-                        message_sender.config(
-                            ConfigCommand::TotalTime(
-                                (time != 0).then_some(time.saturating_sub(PROTOCOL_MARGIN_IN_MS))
-                            ),
-                            false,
-                        );
-                    } else {
-                        return Err(PiskvorkError::Error("invalid time value".to_string()));
-                    }
-                }
-                Some("timeout_turn") => {
-                    if let Ok(time) = parse_time(args.next()) {
-                        message_sender.config(
-                            ConfigCommand::TurnTime(
-                                (time != 0).then_some(time.saturating_sub(PROTOCOL_MARGIN_IN_MS))
-                            ),
-                            false,
-                        );
-                    } else {
-                        return Err(PiskvorkError::Error("invalid time value".to_string()));
-                    }
-                }
-                Some("max_memory") => {
-                    if let Some(max_memory_in_bytes) = args.next()
-                        && let Some(max_memory_in_bytes) = max_memory_in_bytes.parse::<u64>().ok()
-                        && let max_memory = (max_memory_in_bytes != 0)
-                            .then_some(ByteSize::from_bytes(max_memory_in_bytes))
-                        && max_memory.is_none_or(|max_memory| max_memory > ENGINE_SYSTEM_MEMORY)
-                    {
-                        message_sender.config(ConfigCommand::MaxMemory(max_memory), false);
-                    } else {
-                        return Err(PiskvorkError::Error("invalid memory value".to_string()));
-                    }
-                }
-                Some("thread_num") => {
-                    if let Some(workers) = args.next()
-                        && let Some(workers) = workers.parse::<u32>().ok()
-                    {
-                        message_sender.config(
-                            ConfigCommand::Workers((workers != 0).then_some(workers)),
-                            false,
-                        );
-                    } else {
-                        return Err(PiskvorkError::Error("invalid thread value".to_string()));
-                    }
-                }
-                Some("game_type") => {
-                    let _ = args.next();
-                }
-                Some("rule") => {
-                    if let Some(rule) = args.next().and_then(|value| value.parse::<usize>().ok()) {
-                        if match rule {
-                            0 => RuleKind::Freestyle,
-                            1 => RuleKind::Gomoku,
-                            2 | 4 => RuleKind::Renju,
-                            _ => return Err(PiskvorkError::Unknown),
-                        } != R {
-                            return Err(PiskvorkError::Error("unsupported rule".to_string()));
-                        }
-                    } else {
-                        return Err(PiskvorkError::Error("invalid rule value".to_string()));
-                    }
-                }
-                _ => return Ok(()),
-            }
-        }
-        "BOARD" | "YXBOARD" => {
-            const DONE_TOKEN: &str = "DONE";
-
-            let mut sequence = vec![];
-
-            let mut buf = String::new();
-            loop {
-                buf.clear();
-                reader.read_line(&mut buf)
-                    .map_err(|_| PiskvorkError::Error("failed to stdio".to_string()))?;
-
-                if buf.trim() == DONE_TOKEN {
-                    break;
-                }
-
-                let [x, y, color]: [&str; 3] = buf
-                    .trim()
-                    .split(',')
-                    .collect::<Vec<&str>>()
-                    .try_into()
-                    .map_err(|_| PiskvorkError::Error("coordinate parsing failed".to_string()))?;
-
-                let pos = parse_pos(x, y)?;
-
-                match color {
-                    "1" => sequence.push((pos, true)),
-                    "2" => sequence.push((pos, false)),
-                    "3" => {},
-                    &_ => return Err(PiskvorkError::Error("unknown color token".to_string()))
-                }
-            }
-
-            let own_color = sequence.first()
-                .map(|&(_, own)| if own { Color::Black } else { Color::White })
-                .unwrap_or(Color::Black);
-
-            let mut game_state = GameState::<R>::empty();
-
-            for (pos, own) in sequence {
-                if own != (game_state.board.player == own_color) {
-                    game_state.pass_mut();
-                }
-
-                if !game_state.board.is_legal_move(pos) {
-                    return Err(PiskvorkError::Error("illegal move".to_string()));
-                }
-
-                game_state.play_mut(pos);
-            }
-
-            message_sender.command(MessageCommand::Command(Command::Init(Box::new((&game_state).into()))), false);
-
-            if command == "BOARD" {
-                message_sender.launch(SearchObjective::Best, true, false);
-            }
-        }
-        "TURN" => {
-            let pos = parse_command_pos(&mut args)?;
-
-            message_sender.command(MessageCommand::Play { pos: pos.into() }, false);
-            message_sender.launch(SearchObjective::Best, true, false);
-        }
-        "END" => {
-            std::process::exit(0);
-        }
-        "STOP" | "YXSTOP" => {
-            aborted.store(true, Ordering::Relaxed);
-        }
-        // extended commands
-        "RECTSTART" => return Err(PiskvorkError::Error("rectangular board is not supported".to_string())),
-        "RESTART" => {
-            message_sender.command(MessageCommand::Command(Command::Clear), true);
-        }
-        "TAKEBACK" => {
-            parse_command_pos(&mut args)?;
-
-            message_sender.command(MessageCommand::Undo, true);
-        }
-        "ABOUT" => {
-            message_sender.status(StatusCommand::Version);
-        },
-        "YXSHOWFORBID" => {
-            message_sender.status(StatusCommand::Forbid);
-        }
-        &_ => return Err(PiskvorkError::Unknown),
-    }
-
-    Ok(())
+    resign_move.or_else(|| board.hot_field.first_pos()).unwrap_or(pos::CENTER)
 }
 
-fn spawn_command_listener<const R: RuleKind>(
-    aborted: Arc<AtomicBool>,
-    message_sender: MessageSender,
-) {
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
+fn tt_size(timer: Timer, max_size: Option<ByteSize>) -> ByteSize {
+    const GENERAL_KNPMS: Nodes = Nodes::from_in_1k(2);
 
-        loop {
-            line.clear();
-            if reader.read_line(&mut line).unwrap() == 0 {
-                break;
-            }
+    let optimal_size = timer.turn
+        .or_else(|| timer.total_remaining.map(|time| time / 20))
+        .map(|time| {
+            let nodes = match timer.time_unit {
+                TimeUnit::Clock => GENERAL_KNPMS * time.to_duration().as_millis() as u32,
+                TimeUnit::Nodes => time.to_nodes()
+            };
 
-            let line = line.trim_end_matches(['\r', '\n']).to_uppercase();
+            TranspositionTable::optimal_size(nodes)
+        });
 
-            let result = match_command::<R>(&aborted, &message_sender, line, &mut reader);
-
-            if let Err(error) = result {
-                stdio_out(Err(error));
-            }
-        }
-    });
+    match (optimal_size, max_size) {
+        (Some(optimal), Some(max)) => optimal.min(max - ENGINE_SYSTEM_MEMORY),
+        (Some(size), None) => size,
+        (None, Some(max)) => max - ENGINE_SYSTEM_MEMORY,
+        (None, None) => ByteSize::from_mib(2048)
+    }
 }
 
 fn parse_command_pos<'a>(args: &mut impl Iterator<Item = &'a str>) -> Result<Pos, PiskvorkError> {
@@ -501,24 +442,8 @@ fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
         .and_then(|token| token.parse::<u64>().map_err(|_| "time parsing failed."))
 }
 
-fn alternative_resign_move<const R: RuleKind>(board: &Board<R>) -> Pos {
-    let resign_move = if board.is_player_renju_black() {
-        let white_fives = board.patterns.five_pos[Color::White];
-
-        board.patterns.forbidden_field.iter_hot_pos()
-            .find(|&pos| white_fives.contains(&pos.into()))
-            .or_else(|| white_fives.into_iter().find_map(MaybePos::ok))
-    } else {
-        board.patterns.five_pos[board.player].into_iter().find_map(MaybePos::ok)
-    };
-
-    resign_move.or_else(|| board.hot_field.first_pos()).unwrap_or(pos::CENTER)
-}
-
-struct Presets;
-
-#[allow(dead_code)]
-impl Presets {
+struct Presets; impl Presets {
+    #[allow(unused)]
     const FASTGAME: Config = Config {
         draw_in: Some(201),
         max_depth: None,
@@ -536,6 +461,7 @@ impl Presets {
         spawn_depth_specialist: false,
     };
 
+    #[allow(unused)]
     const STANDARD: Config = Config {
         draw_in: Some(201),
         max_depth: None,
@@ -553,6 +479,7 @@ impl Presets {
         spawn_depth_specialist: false,
     };
 
+    #[allow(unused)]
     const FINAL: Config = Config {
         draw_in: Some(201),
         max_depth: None,

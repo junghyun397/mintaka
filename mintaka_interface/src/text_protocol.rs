@@ -1,43 +1,278 @@
-use mintaka::config::{Config, SearchObjective};
-use mintaka::game_agent::{ComputingResource, GameAgent, GameError};
+use mintaka::config::SearchObjective;
+use mintaka::game_agent::{ComputingResource, GameError};
 use mintaka::game_state::{GameState, GameStateData};
 use mintaka::protocol::command::Command;
-use mintaka::protocol::response::{CallBackResponseSender, Response};
+use mintaka::protocol::response::Response;
 use mintaka::protocol::time::{TimeUnit, TimeValue};
-use mintaka::utils::depth::Depth;
-use mintaka_interface::message::{ConfigCommand, Message, MessageCommand, MessagePacket, MessageSender, StatusCommand};
+use mintaka::protocol::results::BestMove;
+use mintaka_interface::session::{ConfigCommand, Session};
 use mintaka_interface::params::Params;
 use rusty_renju::board::Board;
 use rusty_renju::history::History;
-use rusty_renju::notation::color::UnknownColorError;
-use rusty_renju::notation::pos::{MaybePos, PosError};
+use rusty_renju::notation::color::{Color, UnknownColorError};
+use rusty_renju::notation::pos::{MaybePos, Pos, PosError};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
 use rusty_renju::utils::empty::Empty;
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
 
-pub fn entry<const R: RuleKind>() -> Result<(), GameError> {
-    let params = Params::<R>::parse();
+enum TextCommand {
+    Config(ConfigCommand),
+    Load(Box<GameStateData>),
+    Clear,
+    Board,
+    History,
+    Version,
+    Time,
+    Set { pos: Pos, color: Color },
+    Unset { pos: Pos, color: Color },
+    Play(MaybePos),
+    Undo,
+    Gen,
+    PlayGen(MaybePos),
+    Zero,
+    Ponder,
+}
 
-    let command_sequence: Vec<String> = params
-        .command_sequence
-        .map(|sequence| {
-            sequence
-                .split('\n')
-                .filter(|&line| !line.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+pub fn text_protocol<const R: RuleKind>() -> Result<(), GameError> {
+    let Params { config, game_state } = Params::<R>::parse();
+    let state = game_state.unwrap_or_else(GameState::empty);
+    let aborted = Arc::new(AtomicBool::new(false));
+    let mut session = Session::new(config, state, aborted.clone(), print_response);
+    let (sender, receiver) = mpsc::channel();
 
-    text_protocol(
-        params.config,
-        params.game_state.unwrap_or_else(|| GameState::empty()),
-        command_sequence,
-    )
+    spawn_command_listener::<R>(aborted, sender);
+
+    for command in receiver {
+        stdio_out(execute_command(&mut session, command).map_err(|err| err.to_string()));
+    }
+
+    Ok(())
+}
+
+fn spawn_command_listener<const R: RuleKind>(
+    aborted: Arc<AtomicBool>,
+    sender: mpsc::Sender<TextCommand>,
+) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let line = line.unwrap();
+
+            match line.trim() {
+                "abort" => aborted.store(true, Ordering::Relaxed),
+                "quit" => std::process::exit(0),
+                line => match parse_command::<R>(line) {
+                    Ok(command) => sender.send(command).unwrap(),
+                    Err(error) => stdio_out(Err(error)),
+                },
+            }
+        }
+    });
+}
+
+fn parse_command<const R: RuleKind>(line: &str) -> Result<TextCommand, String> {
+    let mut args = line.split_whitespace();
+    let command = args.next().ok_or("command not provided")?;
+
+    Ok(match command {
+        "workers" => match args.next().ok_or("workers not provided.")? {
+            "auto" => TextCommand::Config(ConfigCommand::Workers(None)),
+            workers => {
+                let workers = workers
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&workers| workers > 0)
+                    .ok_or("invalid workers number.")?;
+
+                TextCommand::Config(ConfigCommand::Workers(Some(workers)))
+            }
+        },
+        "memory" => {
+            let memory_size_in_kib = args.next().ok_or("memory not provided.")?
+                .parse::<u64>()
+                .map_err(|_| "invalid memory size.")?;
+
+            TextCommand::Config(ConfigCommand::ResizeTT(ByteSize::from_kib(memory_size_in_kib)))
+        }
+        "time" => {
+            fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
+                arg.ok_or("time not provided.")?
+                    .parse::<u64>()
+                    .map_err(|_| "invalid time.")
+            }
+
+            match args.next().ok_or("data type not provided.")? {
+                "unit" => {
+                    let time_unit = args.next().ok_or("time unit not provided.")?
+                        .parse::<TimeUnit>()
+                        .map_err(|_| "invalid time unit.")?;
+
+                    TextCommand::Config(ConfigCommand::TimeUnit(time_unit))
+                }
+                "total" => {
+                    let time = parse_time(args.next())?;
+
+                    TextCommand::Config(ConfigCommand::TotalTime((time != 0).then_some(time)))
+                }
+                "turn" => {
+                    let time = parse_time(args.next())?;
+
+                    TextCommand::Config(ConfigCommand::TurnTime((time != 0).then_some(time)))
+                }
+                "increment" => {
+                    TextCommand::Config(ConfigCommand::IncrementTime(parse_time(args.next())?))
+                }
+                "left" => TextCommand::Time,
+                _ => return Err("unknown time type.".to_string()),
+            }
+        }
+        "load" => match args.next().ok_or("data type not provided.")? {
+            "board" => {
+                let board: Board<R> = line.parse()?;
+
+                TextCommand::Load(Box::new(
+                    GameStateData { board_data: (&board).into(), history: board.build_history() }
+                ))
+            }
+            "history" => {
+                let history: History = args.next().ok_or("history not provided.")?.parse()?;
+
+                let board: Board<R> = (&history).into();
+
+                TextCommand::Load(Box::new(
+                    GameStateData { board_data: (&board).into(), history }
+                ))
+            }
+            _ => return Err("unknown data type.".to_string()),
+        },
+        "clear" => TextCommand::Clear,
+        "board" => TextCommand::Board,
+        "history" => TextCommand::History,
+        "version" => TextCommand::Version,
+        "set" | "unset" => {
+            let color = args.next().ok_or("color not provided.")?
+                .parse()
+                .map_err(|e: UnknownColorError| e.to_string())?;
+
+            let pos = args.next().ok_or("position not provided.")?
+                .parse()
+                .map_err(|e: PosError| e.to_string())?;
+
+            match command {
+                "set" => TextCommand::Set { pos, color },
+                _ => TextCommand::Unset { pos, color },
+            }
+        }
+        "play" | "playgen" => {
+            let pos = args.next().ok_or("position not provided.")?
+                .parse()
+                .map_err(|e: PosError| e.to_string())?;
+
+            match command {
+                "play" => TextCommand::Play(pos),
+                _ => TextCommand::PlayGen(pos),
+            }
+        }
+        "undo" => TextCommand::Undo,
+        "gen" => TextCommand::Gen,
+        "zero" => TextCommand::Zero,
+        "ponder" => TextCommand::Ponder,
+        _ => return Err("unknown command.".to_string()),
+    })
+}
+
+fn execute_command<const R: RuleKind>(
+    session: &mut Session<R>,
+    command: TextCommand,
+) -> Result<TextProtocolResponse, GameError> {
+    let response = match command {
+        TextCommand::Config(config) => {
+            session.configure(config)?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Load(state) => {
+            session.command(Command::Init(state))?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Clear => {
+            session.command(Command::Clear)?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Board => TextProtocolResponse::Multiline(format_board(session.state(), false)),
+        TextCommand::History => TextProtocolResponse::Response(session.state().history.to_string()),
+        TextCommand::Version => TextProtocolResponse::Response(format!(
+            "rule={}, rusty-renju={}, mintaka={}", R, rusty_renju::VERSION, mintaka::VERSION
+        )),
+        TextCommand::Time => {
+            let timer = session.timer();
+
+            TextProtocolResponse::Response(format!(
+                "total={}, increment={}, turn={}",
+                format_time_value(timer.time_unit, timer.total_remaining),
+                format_time_value(timer.time_unit, Some(timer.increment)),
+                format_time_value(timer.time_unit, timer.turn),
+            ))
+        }
+        TextCommand::Set { pos, color } => {
+            let hash = session.state().board.hash_key;
+            session.command(Command::Set { hash, pos, color })?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Unset { pos, color } => {
+            let hash = session.state().board.hash_key;
+            session.command(Command::Unset { hash, pos, color })?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Play(pos) => match session.play(pos)?.result {
+            Some(result) => TextProtocolResponse::Response(result.to_string()),
+            None => TextProtocolResponse::Ack,
+        },
+        TextCommand::Undo => {
+            session.undo()?;
+
+            TextProtocolResponse::Ack
+        }
+        TextCommand::Gen => {
+            let best = session.launch(SearchObjective::Best);
+
+            TextProtocolResponse::Response(format_best_move(&best))
+        }
+        TextCommand::Ponder => {
+            let best = session.launch(SearchObjective::Pondering);
+
+            TextProtocolResponse::Response(format_best_move(&best))
+        }
+        TextCommand::PlayGen(pos) => {
+            if let Some(result) = session.play(pos)?.result {
+                stdio_out(Ok(TextProtocolResponse::Log(format_board(session.state(), true))));
+
+                TextProtocolResponse::Response(result.to_string())
+            } else {
+                let best = session.launch(SearchObjective::Best);
+                let result = session.play(best.best_move)?;
+                session.apply_turn(&best);
+
+                stdio_out(Ok(TextProtocolResponse::Log(format_board(session.state(), true))));
+
+                if let Some(result) = result.result {
+                    stdio_out(Ok(TextProtocolResponse::Log(format_best_move(&best))));
+                    TextProtocolResponse::Response(result.to_string())
+                } else {
+                    TextProtocolResponse::Response(format_best_move(&best))
+                }
+            }
+        }
+        TextCommand::Zero => todo!(),
+    };
+
+    Ok(response)
 }
 
 enum TextProtocolResponse {
@@ -82,348 +317,11 @@ fn print_response(response: Response) {
     stdio_out(Ok(TextProtocolResponse::Log(log)));
 }
 
-fn text_protocol<const R: RuleKind>(
-    mut config: Config,
-    state: GameState<R>,
-    command_sequence: Vec<String>,
-) -> Result<(), GameError> {
-    let aborted = Arc::new(AtomicBool::new(false));
-
-    let mut game_agent = GameAgent::from_state(config, state);
-
-    let mut timer = config.initial_timer;
-
-    let (message_sender, message_receiver) = {
-        let (tx, rx) = mpsc::channel();
-        (MessageSender::new(tx), rx)
-    };
-
-    spawn_command_listener::<R>(aborted.clone(), message_sender, command_sequence);
-
-    for MessagePacket { message, ack } in message_receiver {
-        match message {
-            Message::Command(command) => {
-                let command = command.into_command(&config, game_agent.state().board.hash_key);
-
-                let response = execute_command(&mut game_agent, command);
-
-                match response {
-                    Err(err) => {
-                        stdio_out(Err(err.to_string()));
-                        continue;
-                    }
-                    Ok(response) if ack => {
-                        stdio_out(Ok(response));
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            Message::Launch { objective, apply, print: interactive } => {
-                let best_move = game_agent.launch::<Instant>(
-                    config,
-                    timer,
-                    objective,
-                    CallBackResponseSender::new(print_response),
-                    Arc::new(AtomicU32::new(0)),
-                    aborted.clone(),
-                );
-
-                stdio_out(Ok(TextProtocolResponse::Response(
-                    format!(
-                        "pos={}, score={}, depth={}, nodes={}, elapsed={:?}",
-                        best_move.best_move,
-                        best_move.score,
-                        best_move.selective_depth,
-                        best_move.total_nodes,
-                        best_move.time_elapsed,
-                    )
-                )));
-
-                if apply {
-                    timer.consume(best_move.run_time(timer.time_unit));
-
-                    let command = Command::Play {
-                        hash: game_agent.state().board.hash_key,
-                        pos: best_move.best_move.into(),
-                        draw_in: config.draw_in,
-                    };
-
-                    let response = execute_command(&mut game_agent, command);
-
-                    if response.is_ok() {
-                        timer.apply_increment();
-                    }
-
-                    stdio_out(response);
-                }
-
-                if interactive {
-                    stdio_out(Ok(TextProtocolResponse::Multiline(format_board(game_agent.state(), true))))
-                }
-
-                continue;
-            }
-            Message::Config(ConfigCommand::TimeUnit(unit)) => {
-                timer.time_unit = unit;
-            }
-            Message::Config(ConfigCommand::TotalTime(total)) => {
-                timer.total_remaining = total.map(|total| TimeValue::from_input_in_1k_or_ms(total, timer.time_unit));
-            }
-            Message::Config(ConfigCommand::IncrementTime(increment)) => {
-                let increment = TimeValue::from_input_in_1k_or_ms(increment, timer.time_unit);
-
-                config.initial_timer.increment = increment;
-                timer.increment = increment;
-            }
-            Message::Config(ConfigCommand::TurnTime(turn)) => {
-                let turn = turn.map(|turn| TimeValue::from_input_in_1k_or_ms(turn, timer.time_unit));
-
-                config.initial_timer.turn = turn;
-                timer.turn = turn;
-            }
-            Message::Config(ConfigCommand::MaxDepth(max_depth)) => {
-                config.max_depth = max_depth.map(|depth| Depth::from_i32(depth as i32));
-            }
-            Message::Config(ConfigCommand::Workers(workers)) => {
-                config.workers = workers.unwrap_or_else(||
-                    std::thread::available_parallelism().map_or_else(|_| 1, |n| n.get()) as u32
-                );
-            }
-            Message::Config(ConfigCommand::ResizeTT(size)) => {
-                config.tt_size = size;
-
-                let _ = game_agent.command(Command::RebuildTT(config.tt_size));
-            }
-            Message::Config(ConfigCommand::MaxMemory(_)) => unreachable!(),
-            Message::Status(status_command) => {
-                match status_command {
-                    StatusCommand::Version => {
-                        stdio_out(Ok(TextProtocolResponse::Response(
-                            format!(
-                                "rule={}, rusty-renju={}, mintaka={}",
-                                R, rusty_renju::VERSION, mintaka::VERSION
-                            )
-                        )));
-                    }
-                    StatusCommand::Board { show_last_moves } => {
-                        stdio_out(Ok(TextProtocolResponse::Multiline(
-                            format_board(game_agent.state(), show_last_moves)))
-                        );
-                    }
-                    StatusCommand::History => {
-                        stdio_out(Ok(TextProtocolResponse::Response(
-                            game_agent.state().history.to_string()
-                        )));
-                    }
-                    StatusCommand::Time => {
-                        stdio_out(Ok(TextProtocolResponse::Response(
-                            format!("total={}, increment={}, turn={}",
-                                    format_time_value(timer.time_unit, timer.total_remaining),
-                                    format_time_value(timer.time_unit, Some(timer.increment)),
-                                    format_time_value(timer.time_unit, timer.turn),
-                            )
-                        )));
-                    }
-                    StatusCommand::Forbid => unreachable!(),
-                }
-
-                continue;
-            }
-        }
-
-        if ack {
-            stdio_out(Ok(TextProtocolResponse::Ack));
-        }
-    }
-
-    Ok(())
-}
-
-fn match_command<const R: RuleKind>(
-    aborted: &Arc<AtomicBool>,
-    message_sender: &MessageSender,
-    line: String
-) -> Result<(), String> {
-    let mut args = line.split(' ').into_iter();
-
-    let Some(command) = args.next() else {
-        return Err("command not provided".to_string())
-    };
-
-    match command {
-        "abort" => {
-            aborted.store(true, Ordering::Relaxed);
-        }
-        "quit" => {
-            std::process::exit(0);
-        }
-        "workers" => match args.next().ok_or("workers not provided.".to_string())? {
-            "auto" => {
-                message_sender.config(ConfigCommand::Workers(None), true);
-            }
-            workers => {
-                let workers = workers
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&workers| workers > 0)
-                    .ok_or("invalid workers number.")?;
-
-                message_sender.config(ConfigCommand::Workers(Some(workers)), true);
-            }
-        },
-        "memory" => {
-            let memory_size_in_kib = args.next().ok_or("memory not provided.")?
-                .parse::<u64>()
-                .map_err(|_| "invalid memory size.")?;
-
-            message_sender.config(ConfigCommand::ResizeTT(ByteSize::from_kib(memory_size_in_kib)), true);
-        }
-        "time" => {
-            fn parse_time(arg: Option<&str>) -> Result<u64, &'static str> {
-                arg.ok_or("time not provided.")?
-                    .parse::<u64>()
-                    .map_err(|_| "invalid time.")
-            }
-
-            match args.next().ok_or("data type not provided.")? {
-                "unit" => {
-                    let time_unit = args.next().ok_or("time unit not provided.")?
-                        .parse::<TimeUnit>()
-                        .map_err(|_| "invalid time unit.")?;
-
-                    message_sender.config(ConfigCommand::TimeUnit(time_unit), true);
-                }
-                "total" => {
-                    let time = parse_time(args.next())?;
-
-                    message_sender.config(ConfigCommand::TotalTime((time != 0).then_some(time)), true);
-                }
-                "turn" => {
-                    let time = parse_time(args.next())?;
-
-                    message_sender.config(ConfigCommand::TurnTime((time != 0).then_some(time)), true);
-                }
-                "increment" => {
-                    message_sender.config(ConfigCommand::IncrementTime(parse_time(args.next())?), true);
-                }
-                "left" => {
-                    message_sender.status(StatusCommand::Time);
-                }
-                &_ => return Err("unknown time type.".to_string()),
-            }
-        }
-        "load" => match args.next().ok_or("data type not provided.")? {
-            "board" => {
-                let board: Board<R> = line.parse()?;
-
-                message_sender.command(MessageCommand::Command(Command::Init(Box::new(
-                    GameStateData { board_data: (&board).into(), history: board.build_history() }
-                ))), true);
-            }
-            "history" => {
-                let history: History = args.next().ok_or("history not provided.")?.parse()?;
-
-                let board: Board<R> = (&history).into();
-
-                message_sender.command(MessageCommand::Command(Command::Init(Box::new(
-                    GameStateData { board_data: (&board).into(), history }
-                ))), true);
-            }
-            &_ => return Err("unknown data type.".to_string()),
-        },
-        "clear" => {
-            message_sender.command(MessageCommand::Command(Command::Clear), true);
-        }
-        "board" => {
-            message_sender.status(StatusCommand::Board {
-                show_last_moves: false,
-            });
-        }
-        "history" => {
-            message_sender.status(StatusCommand::History);
-        }
-        "version" => {
-            message_sender.status(StatusCommand::Version);
-        }
-        "set" => {
-            let color = args.next().ok_or("color not provided.")?
-                .parse()
-                .map_err(|e: UnknownColorError| e.to_string())?;
-
-            let pos = args.next().ok_or("position not provided.")?
-                .parse()
-                .map_err(|e: PosError| e.to_string())?;
-
-            message_sender.command(MessageCommand::Set { pos, color }, true);
-        }
-        "unset" => {
-            let color = args.next().ok_or("color not provided.")?
-                .parse()
-                .map_err(|e: UnknownColorError| e.to_string())?;
-
-            let pos = args.next().ok_or("position not provided.")?
-                .parse()
-                .map_err(|e: PosError| e.to_string())?;
-
-            message_sender.command(MessageCommand::Unset { pos, color }, true);
-        }
-        "play" => {
-            let action: MaybePos = args.next().ok_or("position not provided.")?
-                .parse()
-                .map_err(|e: PosError| e.to_string())?;
-
-            message_sender.command(MessageCommand::Play { pos: action }, true);
-        }
-        "undo" => {
-            message_sender.command(MessageCommand::Undo, true);
-        }
-        "gen" => {
-            message_sender.launch(SearchObjective::Best, false, false);
-        }
-        "zero" => {
-            message_sender.launch(SearchObjective::Zeroing, true, true);
-        }
-        "ponder" => {
-            message_sender.launch(SearchObjective::Pondering, false, false);
-        }
-        &_ => return Err("unknown command.".to_string()),
-    };
-
-    Ok(())
-}
-
-fn execute_command<const R: RuleKind>(game_agent: &mut GameAgent<R>, command: Command) -> Result<TextProtocolResponse, String> {
-    let result = game_agent.command(command);
-
-    result
-        .map(|command_result| command_result.result
-            .map(|game_result| TextProtocolResponse::Response(game_result.to_string()))
-            .unwrap_or_else(|| TextProtocolResponse::Ack)
-        )
-        .map_err(|err| err.to_string())
-}
-
-fn spawn_command_listener<const R: RuleKind>(
-    aborted: Arc<AtomicBool>,
-    message_sender: MessageSender,
-    initial_sequence: Vec<String>,
-) {
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let stdin_lines = stdin.lock().lines();
-
-        for line in initial_sequence
-            .into_iter()
-            .chain(stdin_lines.map(Result::unwrap))
-        {
-            let result = match_command::<R>(&aborted, &message_sender, line);
-
-            if let Err(error) = result {
-                stdio_out(Err(error));
-            }
-        }
-    });
+fn format_best_move(best: &BestMove) -> String {
+    format!(
+        "pos={}, score={}, depth={}, knodes={}, elapsed={:?}",
+        best.best_move, best.score, best.selective_depth, best.total_nodes.in_1k, best.time_elapsed,
+    )
 }
 
 fn format_board<const R: RuleKind>(state: &GameState<R>, show_last_moves: bool) -> String {

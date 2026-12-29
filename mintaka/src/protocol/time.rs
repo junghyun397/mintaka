@@ -28,9 +28,9 @@ impl Display for TimeUnit {
 impl FromStr for TimeUnit {
     type Err = &'static str;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "Clock" => Ok(TimeUnit::Clock),
-            "Nodes" => Ok(TimeUnit::Nodes),
+        match s.to_ascii_lowercase().as_str() {
+            "clock" => Ok(TimeUnit::Clock),
+            "nodes" => Ok(TimeUnit::Nodes),
             _ => Err("invalid time unit"),
         }
     }
