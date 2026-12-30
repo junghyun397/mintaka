@@ -1,7 +1,7 @@
 services:
   mintaka-server-base:
     build:
-      context: .
+      context: ..
       dockerfile: mintaka_server/Dockerfile
     image: mintaka-server:latest
     scale: 0
@@ -9,17 +9,17 @@ services:
   mintaka-server:
     container_name: mintaka-server
     build:
-      context: .
+      context: ..
       dockerfile: mintaka_webui/Dockerfile
       additional_contexts:
         server: service:mintaka-server-base
     image: mintaka-server:webui
     environment:
       WEBUI: "true"
-      ADDRESS: ${ADDRESS:-0.0.0.0:8085}
+      ADDRESS: ${ADDRESS:-localhost:${MINTAKA_PORT:-8085}}
       CORES: ${CORES}
       MEMORY_LIMIT_MIB: ${MEMORY_LIMIT_MIB:-4096}
-      API_PASSWORD: ${API_PASSWORD:-verycomplexedpassword}
+      API_PASSWORD: ${API_PASSWORD}
     network_mode: host
     volumes:
       - ./sessions:/var/lib/mintaka/sessions

@@ -12,7 +12,7 @@ compress-tt = ["dep:lz4"]
 serde = ["dep:serde", "dep:serde_with", "rusty_renju/serde"]
 typeshare = ["serde", "dep:typeshare", "rusty_renju/typeshare"]
 
-default = []
+default = ["neural-eval"]
 
 [dependencies]
 rusty_renju = {path = "../rusty_renju" }

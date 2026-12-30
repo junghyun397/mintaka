@@ -33,10 +33,10 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Build neural eval
-      run: cargo build --workspace --all-targets --verbose --features neural-eval
+      run: cargo build --workspace --all-targets --verbose
 
     - name: Build heuristic eval
-      run: cargo build --workspace --all-targets --verbose
+      run: cargo build --workspace --all-targets --verbose --no-default-features
 
   test:
     if: "!contains(github.event.head_commit.message, 'skip ci')"
@@ -60,7 +60,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Run tests neural eval
-      run: cargo test --verbose --features neural-eval
+      run: cargo test --verbose
 
     - name: Run tests heuristic eval
-      run: cargo test --verbose
+      run: cargo test --verbose --no-default-features

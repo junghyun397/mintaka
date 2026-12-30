@@ -23,9 +23,9 @@ build_rule() {
 build() {
     local binaries=()
 
-    build_rule renju --features neural-eval
-    build_rule gomoku
-    build_rule freestyle
+    build_rule renju
+    build_rule gomoku --no-default-features
+    build_rule freestyle --no-default-features
 
     zip -qj "artifacts/release/mintaka-${VERSION:+$VERSION-}macos-aarch64-$1.zip" "${binaries[@]}"
 }

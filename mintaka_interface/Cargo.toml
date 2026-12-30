@@ -8,7 +8,7 @@ neural-eval = ["mintaka/neural-eval"]
 
 enable-pmu = ["mintaka/enable-pmu"]
 
-default = []
+default = ["neural-eval"]
 
 [[bin]]
 name = "pbrain-mintaka_renju-15"
@@ -36,4 +36,4 @@ path = "src/bin/text_protocol_freestyle.rs"
 
 [dependencies]
 rusty_renju = { path = "../rusty_renju" }
-mintaka = { path = "../mintaka" }
+mintaka = { path = "../mintaka", default-features = false }

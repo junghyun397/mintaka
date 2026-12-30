@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     check_session_directory(&pref.sessions_directory);
 
-    let addr: SocketAddr = pref.address.parse()?;
+    let listener = tokio::net::TcpListener::bind(&pref.address).await?;
 
     let state = Arc::new(AppState::new(pref.clone())?);
 
@@ -194,13 +194,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         open_browser(&pref, &url);
 
-        axum_server::bind_rustls(addr, ruslts_config)
+        axum_server::from_tcp_rustls(listener.into_std()?, ruslts_config)?
             .serve(api.into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     } else {
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await?;
-
         tracing::info!("api listening on {url}");
 
         open_browser(&pref, &url);

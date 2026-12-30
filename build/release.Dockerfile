@@ -52,9 +52,9 @@ build_rule() {
     zip -qj "/output/$ARTIFACT.zip" "$dir/$piskvork$ext" "$dir/$text_protocol$ext"
 }
 
-build_rule renju --features neural-eval
-build_rule gomoku
-build_rule freestyle
+build_rule renju
+build_rule gomoku --no-default-features
+build_rule freestyle --no-default-features
 EOF
 
 FROM scratch
