@@ -1,11 +1,12 @@
-use crate::notation::color::AlignedColorContainer;
+use crate::notation::color::ColorContainer;
 use crate::notation::pos;
+use crate::utils::aligned::Aligned64;
 
 pub const EMPTY_HASH: u64 = 0x20FC58598E432543;
 
 pub const TOGGLE_HASH: u64 = 0xA6CC7763222724A2;
 
-pub const HASH_TABLE: AlignedColorContainer<[u64; pos::BOARD_SIZE]> = AlignedColorContainer([
+pub const HASH_TABLE: Aligned64<ColorContainer<[u64; pos::BOARD_SIZE]>> = Aligned64(ColorContainer([
     [
         0x86CC7763222724A2,
         0x8AF00A133FAD517D,
@@ -460,4 +461,4 @@ pub const HASH_TABLE: AlignedColorContainer<[u64; pos::BOARD_SIZE]> = AlignedCol
         0x3643FC143FED6FF9,
         0x469C4D2555D00F4F,
     ]
-]);
+]));

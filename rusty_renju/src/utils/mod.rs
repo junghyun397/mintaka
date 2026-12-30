@@ -4,3 +4,4 @@ pub mod platform;
 pub mod byte_size;
 pub mod empty;
 pub mod ffi;
+pub mod aligned;

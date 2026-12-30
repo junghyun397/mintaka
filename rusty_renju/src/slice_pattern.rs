@@ -228,7 +228,6 @@ impl SlicePatchData {
 const BLACK_LUT_SIZE: usize = 116;
 const WHITE_LUT_SIZE: usize = 113;
 
-#[repr(align(32))]
 struct PatchLut {
     black: [SlicePatchData; BLACK_LUT_SIZE],
     white: [SlicePatchData; WHITE_LUT_SIZE],

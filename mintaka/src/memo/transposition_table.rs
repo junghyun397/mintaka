@@ -97,49 +97,44 @@ impl TranspositionTable {
     // compression level: 0-9
     pub fn export(&self, compression_level: u32) -> Vec<u8> {
         let age = (self.fetch_age() as u64).to_be_bytes();
-        let byte_len = self.table.len() * size_of::<TTEntryBucket>();
-        let byte_cap = self.table.capacity() * size_of::<TTEntryBucket>();
+        let mut bytes = Vec::with_capacity(8 + size_of_val(self.table.as_slice()));
+        bytes.extend_from_slice(&age);
 
-        let table_ptr = self.table.as_ptr() as *mut u8;
+        for bucket in &self.table {
+            for word in bucket.snapshot() {
+                bytes.extend_from_slice(&word.to_ne_bytes());
+            }
+        }
 
-        let mut bytes = Vec::with_capacity(byte_cap + 8);
-        bytes.extend(age);
-        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(table_ptr, byte_len) });
-        tt_compress(&bytes, compression_level)
+        tt_compress(bytes, compression_level)
     }
 
-    #[allow(clippy::uninit_vec)]
     pub fn import(source: Vec<u8>) -> Result<Self, TTImportError> {
         let decompressed = tt_decompress(source)?;
+        let (age, payload) = decompressed.split_first_chunk::<8>()
+            .ok_or(TTImportError::BrokenPayload)?;
 
-        let age = (&decompressed[0..8])
-            .try_into()
-            .map(u64::from_be_bytes)
-            .unwrap_or_default()
-            as u8;
+        let (buckets, tail) = payload.as_chunks::<{ size_of::<TTEntryBucket>() }>();
 
-        let payload = &decompressed[8..];
-
-        if !payload.len().is_multiple_of(size_of::<TTEntryBucket>()) {
+        if buckets.is_empty() || !tail.is_empty() {
             return Err(TTImportError::BrokenPayload);
         }
 
-        let tt_len = payload.len() / size_of::<TTEntryBucket>();
+        let mut table = Box::<[TTEntryBucket]>::new_uninit_slice(buckets.len());
 
-        let mut table = Vec::with_capacity(tt_len);
-
-        unsafe {
-            table.set_len(tt_len);
+        let table = unsafe {
             std::ptr::copy_nonoverlapping(
-                payload.as_ptr(),
-                table.as_mut_ptr() as *mut u8,
-                payload.len(),
+                buckets.as_ptr(),
+                table.as_mut_ptr().cast(),
+                buckets.len(),
             );
-        }
+
+            table.assume_init().into_vec()
+        };
 
         Ok(Self {
             table,
-            age: AtomicU8::new(age),
+            age: AtomicU8::new(u64::from_be_bytes(*age) as u8),
         })
     }
 }
@@ -294,21 +289,21 @@ impl Display for TTImportError {
 impl std::error::Error for TTImportError {}
 
 #[cfg(feature = "compress-tt")]
-fn tt_compress(bytes: &[u8], compression_level: u32) -> Vec<u8> {
+fn tt_compress(bytes: Vec<u8>, compression_level: u32) -> Vec<u8> {
     let mut encoder = lz4::EncoderBuilder::new()
         .level(compression_level)
         .build(Vec::new())
         .unwrap();
 
-    encoder.write_all(bytes).unwrap();
+    encoder.write_all(&bytes).unwrap();
 
     let (compressed, _) = encoder.finish();
     compressed
 }
 
 #[cfg(not(feature = "compress-tt"))]
-fn tt_compress(bytes: &[u8], _compression_level: u32) -> Vec<u8> {
-    bytes.to_vec()
+fn tt_compress(bytes: Vec<u8>, _compression_level: u32) -> Vec<u8> {
+    bytes
 }
 
 #[cfg(feature = "compress-tt")]

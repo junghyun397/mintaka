@@ -7,7 +7,6 @@ use crate::utils::empty::Empty;
 use crate::{pattern, slice};
 
 #[derive(Debug, Copy, Clone)]
-#[repr(align(32))]
 pub struct PatternIndex {
     pub open_threes: Bitfield,
     pub close_threes: Bitfield,

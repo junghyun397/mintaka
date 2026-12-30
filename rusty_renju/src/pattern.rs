@@ -1,12 +1,13 @@
 use crate::bitfield::Bitfield;
 use crate::board::DeltaCache;
-use crate::notation::color::{AlignedColorContainer, Color, ColorContainer};
+use crate::notation::color::{Color, ColorContainer};
 use crate::notation::direction::{Direction, DirectionContainer};
 use crate::notation::pos::{MaybePos, Pos};
 use crate::notation::rule::{ForbiddenKind, RuleKind};
 use crate::pattern_index::{PatternIndex, SlicePatterns};
 use crate::slice::Slice;
 use crate::slice_pattern::SlicePattern;
+use crate::utils::aligned::Aligned64;
 use crate::utils::empty::Empty;
 use crate::{assert_struct_sizes, repeat, slice_statics, step_idx};
 use std::ops::Deref;
@@ -219,7 +220,7 @@ impl ThreatKind {
 
 #[derive(Debug, Copy, Clone)]
 pub struct Patterns<const R: RuleKind> {
-    pub field: AlignedColorContainer<[Pattern; PATTERN_SIZE]>,
+    pub field: Aligned64<ColorContainer<[Pattern; PATTERN_SIZE]>>,
     pub indexes: ColorContainer<PatternIndex>,
     pub slices: ColorContainer<SlicePatterns>,
     pub five_pos: ColorContainer<[MaybePos; 2]>,
@@ -231,7 +232,7 @@ pub struct Patterns<const R: RuleKind> {
 impl<const R: RuleKind> Empty for Patterns<R> {
     fn empty() -> Self {
         Self {
-            field: unsafe { std::mem::zeroed() },
+            field: Aligned64(ColorContainer::splat([Pattern::default(); PATTERN_SIZE])),
             indexes: ColorContainer::splat(PatternIndex::EMPTY),
             slices: ColorContainer::splat(SlicePatterns::EMPTY),
             five_pos: ColorContainer::splat([MaybePos::NONE, MaybePos::NONE]),
@@ -260,14 +261,6 @@ impl<const R: RuleKind> Patterns<R> {
         })
     }
 
-    pub fn fork_four_field(&self, color: Color) -> Bitfield {
-        if R == RuleKind::Renju && color == Color::Black {
-            self.indexes[color].open_fours
-        } else {
-            self.indexes[color].open_fours | self.indexes[color].double_fours
-        }
-    }
-
     pub fn effective_fork_four_field(&self, color: Color) -> Bitfield {
         if R == RuleKind::Renju && color == Color::Black {
             self.indexes[color].open_fours & !self.forbidden_field
@@ -276,8 +269,12 @@ impl<const R: RuleKind> Patterns<R> {
         }
     }
 
+    pub fn fork_three_four_field(&self, color: Color) -> Bitfield {
+        self.indexes[color].closed_fours & self.indexes[color].open_threes
+    }
+
     pub fn effective_fork_three_four_field(&self, color: Color) -> Bitfield {
-        let mut field = self.indexes[color].closed_fours & self.indexes[color].open_threes;
+        let mut field = self.fork_three_four_field(color);
 
         if color == Color::Black {
             field &= !self.forbidden_field;

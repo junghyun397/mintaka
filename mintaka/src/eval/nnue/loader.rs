@@ -1,7 +1,7 @@
 use super::embedding::Embedding;
 use super::model::Model;
-use rusty_renju::assert_struct_sizes;
 use rusty_renju::notation::rule::RuleKind;
+use rusty_renju::utils::aligned::Aligned64;
 
 #[repr(C)]
 struct Header {
@@ -16,16 +16,11 @@ struct ModelPack {
     model: Model,
 }
 
-assert_struct_sizes!(ModelPack, size=371008, align=4);
-
 type PackBytes = [u8; size_of::<ModelPack>()];
-
-#[repr(align(64))]
-struct Aligned(PackBytes);
 
 macro_rules! pack_ref {
     ($rule:literal) => {{
-        static PACK: Aligned = Aligned(*include_bytes!(concat!("../../../models/", $rule, ".model.pack")));
+        static PACK: Aligned64<PackBytes> = Aligned64(*include_bytes!(concat!("../../../models/", $rule, ".model.pack")));
         &PACK.0
     }};
 }

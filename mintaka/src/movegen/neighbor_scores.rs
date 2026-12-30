@@ -1,6 +1,7 @@
 use rusty_renju::bitfield::Bitfield;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::Pos;
+use rusty_renju::utils::aligned::Aligned64;
 use rusty_renju::utils::platform;
 use rusty_renju::{cartesian_to_index, const_for, const_max, const_min, pattern};
 use std::simd::Simd;
@@ -44,7 +45,7 @@ impl NeighborScores {
 
     fn adjust_neighbor_score<const POSITIVE: bool>(&mut self, pos: Pos) {
         let scores_ptr = self.scores.as_mut_slice().as_mut_ptr();
-        let mask_ptr = NEIGHBORHOOD_SCORE_LUT.0[pos.idx_usize()].as_ptr();
+        let mask_ptr = NEIGHBORHOOD_SCORE_LUT[pos.idx_usize()].as_ptr();
 
         for start_idx in (0..256).step_by(platform::U8_LANE_N * platform::U8_REGISTER_N) {
             let mut registers: [Simd<u8, { platform::U8_LANE_N }>; platform::U8_REGISTER_N] =
@@ -84,10 +85,9 @@ impl NeighborScores {
     }
 }
 
-#[repr(align(64))]
-struct NeighborhoodScoreLUT([[u8; 256]; pos::BOARD_SIZE]);
+type NeighborhoodScoreLUT = [[u8; 256]; pos::BOARD_SIZE];
 
-static NEIGHBORHOOD_SCORE_LUT: NeighborhoodScoreLUT = build_neighborhood_score_lut();
+static NEIGHBORHOOD_SCORE_LUT: Aligned64<NeighborhoodScoreLUT> = Aligned64(build_neighborhood_score_lut());
 
 const fn build_neighborhood_score_lut() -> NeighborhoodScoreLUT {
     let imprint_score_pattern: [[u8; 7]; 7] = [
@@ -124,5 +124,5 @@ const fn build_neighborhood_score_lut() -> NeighborhoodScoreLUT {
         })
     });
 
-    NeighborhoodScoreLUT(acc)
+    acc
 }

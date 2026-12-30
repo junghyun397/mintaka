@@ -1,6 +1,7 @@
+use crate::utils::empty::Empty;
 use crate::board_io::{SYMBOL_BLACK, SYMBOL_WHITE};
 use std::fmt::Formatter;
-use std::ops::Not;
+use std::ops::{Index, IndexMut, Not};
 use std::str::FromStr;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
@@ -110,100 +111,70 @@ impl FromStr for Color {
     }
 }
 
-macro_rules! impl_color_container {
-    ($name:ident) => {
-        impl<T> $name<T> {
-            #[inline]
-            pub const fn new(black: T, white: T) -> Self {
-                Self([black, white])
-            }
-            
-            pub fn map<R>(self, f: impl Fn(Color, T) -> R) -> $name<R> {
-                let [black, white] = self.0;
-
-                $name([f(Color::Black, black), f(Color::White, white)])
-            }
-        }
-
-        impl<T: Copy> $name<T> {
-            pub const fn splat(value: T) -> Self {
-                Self([value; 2])
-            }
-        }
-
-        impl<T> std::ops::Index<Color> for $name<T> {
-            type Output = T;
-
-            #[inline]
-            fn index(&self, index: Color) -> &Self::Output {
-                &self.0[index as usize]
-            }
-        }
-
-        impl<T> std::ops::IndexMut<Color> for $name<T> {
-            #[inline]
-            fn index_mut(&mut self, index: Color) -> &mut Self::Output {
-                &mut self.0[index as usize]
-            }
-        }
-
-        impl<T: crate::utils::empty::Empty> crate::utils::empty::Empty for $name<T> {
-            fn empty() -> Self {
-                Self::new(T::empty(), T::empty())
-            }
-        }
-
-        impl<T: PartialEq> PartialEq for $name<T> {
-            fn eq(&self, other: &Self) -> bool {
-                self.0 == other.0
-            }
-        }
-
-        impl<T: Eq> Eq for $name<T> { }
-
-        impl<T: Copy> Copy for $name<T> {}
-
-        impl<T: Clone> Clone for $name<T> {
-            fn clone(&self) -> Self {
-                Self::new(self[Color::Black].clone(), self[Color::White].clone())
-            }
-        }
-
-        impl<T: std::fmt::Debug> std::fmt::Debug for $name<T> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_struct("ColorContainer")
-                    .field("black", &self.0[0])
-                    .field("white", &self.0[1])
-                    .finish()
-            }
-        }
-
-        impl<T: Default> Default for $name<T> {
-            fn default() -> Self {
-                Self::new(T::default(), T::default())
-            }
-        }
-        
-        impl<T> From<[T; 2]> for $name<T> {
-            fn from(value: [T; 2]) -> Self {
-                Self(value)
-            }
-        }
-        
-        impl<T> From<$name<T>> for [T; 2] {
-            fn from(value: $name<T>) -> Self {
-                value.0
-            }
-        }
-    };
-}
-
 #[cfg_attr(feature = "typeshare", typeshare)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[repr(transparent)]
 pub struct ColorContainer<T>(pub [T; 2]);
-impl_color_container!(ColorContainer);
 
-#[repr(align(64))]
-pub struct AlignedColorContainer<T>(pub [T; 2]);
-impl_color_container!(AlignedColorContainer);
+impl<T> ColorContainer<T> {
+    #[inline]
+    pub const fn new(black: T, white: T) -> Self {
+        Self([black, white])
+    }
+
+    pub fn map<R>(self, f: impl Fn(Color, T) -> R) -> ColorContainer<R> {
+        let [black, white] = self.0;
+
+        ColorContainer([f(Color::Black, black), f(Color::White, white)])
+    }
+}
+
+impl<T: Copy> ColorContainer<T> {
+    pub const fn splat(value: T) -> Self {
+        Self([value; 2])
+    }
+}
+
+impl<T> Index<Color> for ColorContainer<T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, index: Color) -> &Self::Output {
+        &self.0[index as usize]
+    }
+}
+
+impl<T> IndexMut<Color> for ColorContainer<T> {
+    #[inline]
+    fn index_mut(&mut self, index: Color) -> &mut Self::Output {
+        &mut self.0[index as usize]
+    }
+}
+
+impl<T: Empty> Empty for ColorContainer<T> {
+    fn empty() -> Self {
+        Self::new(T::empty(), T::empty())
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for ColorContainer<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColorContainer")
+            .field("black", &self.0[0])
+            .field("white", &self.0[1])
+            .finish()
+    }
+}
+
+impl<T> From<[T; 2]> for ColorContainer<T> {
+    fn from(value: [T; 2]) -> Self {
+        Self(value)
+    }
+}
+
+impl<T> From<ColorContainer<T>> for [T; 2] {
+    fn from(value: ColorContainer<T>) -> Self {
+        value.0
+    }
+}

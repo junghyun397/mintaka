@@ -102,7 +102,7 @@ impl From<u64> for TTEntry {
 }
 
 #[derive(Debug)]
-#[repr(align(64))]
+#[repr(C, align(64))]
 pub struct TTEntryBucket {
     signatures: [AtomicU64; 2],
     entries: [AtomicU64; 6]
@@ -121,6 +121,13 @@ impl TTEntryBucket {
     const SIGNATURE_SHIFTS: [u64; 8] = [0, 21, 42, 0, 21, 42, 0, 0];
 
     const ENTRY_HASH_MUL: u64 = 11400714819323198549;
+
+    pub fn snapshot(&self) -> [u64; 8] {
+        let [s0, s1] = self.signatures.each_ref().map(|s| s.load(Ordering::Acquire));
+        let [e0, e1, e2, e3, e4, e5] = self.load_entries();
+
+        [s0, s1, e0, e1, e2, e3, e4, e5]
+    }
 
     fn pack_hash_key(key: HashKey) -> u64 {
         u64::from(key) & KEY_MASK

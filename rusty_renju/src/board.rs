@@ -86,6 +86,7 @@ impl DeltaCache {
 }
 
 #[derive(Debug, Copy, Clone)]
+#[repr(align(64))]
 pub struct PatternSnapshot {
     pub indexes: ColorContainer<PatternIndex>,
     pub five_pos: ColorContainer<[MaybePos; 2]>,
@@ -681,7 +682,6 @@ impl ValidateThreeContext for ValidateThreeRoot {
 }
 
 #[derive(Copy, Clone)]
-#[repr(align(8))]
 struct ValidateThreeNode {
     overrides: SetOverrides,
     parent_direction: Direction,

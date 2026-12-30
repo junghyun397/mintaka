@@ -53,7 +53,7 @@ pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &GameState<
     }
 
     let possible_fork = if state.board.is_player_renju_black() {
-        state.board.patterns.effective_fork_three_four_field(Color::Black)
+        state.board.patterns.fork_three_four_field(Color::Black)
     } else if state.board.is_opponent_renju_black() {
         state.board.patterns.indexes[Color::White].open_threes
             | (state.board.patterns.indexes[Color::White].closed_fours & state.board.patterns.forbidden_field)
