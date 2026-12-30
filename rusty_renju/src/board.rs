@@ -106,7 +106,7 @@ impl PatternSnapshot {
 
 impl<const R: RuleKind> Board<R> {
     pub fn is_pos_empty(&self, pos: Pos) -> bool {
-        self.hot_field.is_cold(pos)
+        !self.hot_field.is_hot(pos)
     }
 
     pub fn is_legal_move(&self, pos: Pos) -> bool {
@@ -159,6 +159,7 @@ impl<const R: RuleKind> Board<R> {
         self.hot_field.set(pos);
         self.stone_fields[color].set(pos);
         self.hash_key = self.hash_key.set(color, pos);
+        self.slices.set(color, pos);
     }
 
     fn undo_stone(&mut self, pos: Pos) {
@@ -167,6 +168,7 @@ impl<const R: RuleKind> Board<R> {
         self.hot_field.unset(pos);
         self.stone_fields[self.player].unset(pos);
         self.hash_key = self.hash_key.set(self.player, pos);
+        self.slices.unset(self.player, pos);
     }
 
     pub fn set_mut<U: IncrementalUpdate>(&mut self, pos: Pos) -> U {
@@ -204,7 +206,6 @@ impl<const R: RuleKind> Board<R> {
 
         for &pos in moves {
             if let Some(pos) = pos.ok() {
-                self.slices.set(player, pos);
                 self.add_stone(player, pos);
             } else {
                 self.hash_key = self.hash_key.switch();
@@ -223,7 +224,6 @@ impl<const R: RuleKind> Board<R> {
 
         for color in Color::ALL {
             for pos in stones[color].iter_hot_pos() {
-                self.slices.set(color, pos);
                 self.add_stone(color, pos);
                 hash_player = !hash_player;
             }
@@ -254,68 +254,39 @@ impl<const R: RuleKind> Board<R> {
         let overlines = self.patterns.candidate_overline_field;
         let forbidden = self.patterns.forbidden_field;
 
-        macro_rules! update_by_slice_each_color {
-            ($color:expr,$direction:expr,$slice:expr) => {
+        macro_rules! update_color {
+            ($slice:ident, $direction:expr, $color:expr) => {
                 update.record_slice::<R, { $color }, { $direction }>(&self.patterns, $slice);
 
-                artifact.directions[$color][$direction] = match (
-                    $slice.pattern_bitmap[$color] != 0,
-                    $slice.has_potential_pattern::<{ $color }>(),
-                ) {
-                    (_, true) => self.patterns.update_pattern_with_slice::<{ $color }, { $direction }>(
-                        $slice, &mut artifact.positions,
-                    ),
-                    (true, false) => self.patterns.clear_pattern_with_slice::<{ $color }, { $direction }>(
-                        $slice, &mut artifact.positions,
-                    ),
-                    _ => 0
-                };
+                artifact.directions[$color][$direction] =
+                    if $slice.has_potential_pattern::<{ $color }>() {
+                        self.patterns.update_pattern_with_slice::<{ $color }, { $direction }>($slice, &mut artifact.positions)
+                    } else if $slice.pattern_bitmap[$color] != 0 {
+                        self.patterns.clear_pattern_with_slice::<{ $color }, { $direction }>($slice, &mut artifact.positions)
+                    } else {
+                        0
+                    };
             }
         }
 
-        macro_rules! mutate_slice {
-            ($slice:expr,$slice_idx:expr) => {{
-                match M {
-                    MoveType::Set => $slice.set_mut(self.player, $slice_idx),
-                    MoveType::Unset => $slice.unset_mut(self.player, $slice_idx)
-                }
+        macro_rules! update_slice {
+            ($slice:expr, $direction:expr) => {{
+                let slice = $slice;
+                update_color!(slice, $direction, Color::Black);
+                update_color!(slice, $direction, Color::White);
             }};
         }
 
-        let horizontal_slice = &mut self.slices.horizontal_slices[pos.row_usize()];
-        mutate_slice!(horizontal_slice, pos.col());
+        update_slice!(&mut self.slices.horizontal_slices[pos.row_usize()], Direction::Horizontal);
+        update_slice!(&mut self.slices.vertical_slices[pos.col_usize()], Direction::Vertical);
 
-        let vertical_slice = &mut self.slices.vertical_slices[pos.col_usize()];
-        mutate_slice!(vertical_slice, pos.row());
-
-        if let Some(ascending_slice) = self.slices.ascending_slice_mut(pos) {
-            mutate_slice!(ascending_slice, pos.col() - ascending_slice.start_col);
+        if let Some(slice) = self.slices.ascending_slice_mut(pos) {
+            update_slice!(slice, Direction::Ascending);
         }
 
-        if let Some(descending_slice) = self.slices.descending_slice_mut(pos) {
-            mutate_slice!(descending_slice, pos.col() - descending_slice.start_col);
+        if let Some(slice) = self.slices.descending_slice_mut(pos) {
+            update_slice!(slice, Direction::Descending);
         }
-
-        macro_rules! update_color {
-            ($color:expr) => {{
-                let horizontal_slice = &mut self.slices.horizontal_slices[pos.row_usize()];
-                update_by_slice_each_color!($color, Direction::Horizontal, horizontal_slice);
-
-                let vertical_slice = &mut self.slices.vertical_slices[pos.col_usize()];
-                update_by_slice_each_color!($color, Direction::Vertical, vertical_slice);
-
-                if let Some(ascending_slice) = self.slices.ascending_slice_mut(pos) {
-                    update_by_slice_each_color!($color, Direction::Ascending, ascending_slice);
-                }
-
-                if let Some(descending_slice) = self.slices.descending_slice_mut(pos) {
-                    update_by_slice_each_color!($color, Direction::Descending, descending_slice);
-                }
-            }};
-        }
-
-        update_color!(Color::Black);
-        update_color!(Color::White);
 
         self.validate_patterns::<M>();
 
@@ -328,37 +299,32 @@ impl<const R: RuleKind> Board<R> {
         update
     }
 
-    pub fn pattern_snapshot(&self) -> PatternSnapshot {
-        PatternSnapshot {
-            indexes: self.patterns.indexes,
-            five_pos: self.patterns.five_pos,
-            candidate_overline_field: self.patterns.candidate_overline_field,
-            candidate_forbidden_field: self.patterns.candidate_forbidden_field,
-            forbidden_field: self.patterns.forbidden_field,
-        }
+    pub fn record_pattern_snapshot(&self, slot: &mut PatternSnapshot) {
+        slot.indexes = self.patterns.indexes;
+        slot.five_pos = self.patterns.five_pos;
+        slot.candidate_overline_field = self.patterns.candidate_overline_field;
+        slot.candidate_forbidden_field = self.patterns.candidate_forbidden_field;
+        slot.forbidden_field = self.patterns.forbidden_field;
     }
 
     fn restore_update(&mut self, pos: Pos, cache: &DeltaCache, snapshot: &PatternSnapshot) -> MoveArtifact {
         macro_rules! restore_slice {
-            ($slice:expr,$direction:expr,$slice_idx:expr) => {{
+            ($slice:expr, $direction:expr) => {{
                 let slice = $slice;
-                slice.unset_mut(self.player, $slice_idx);
-                self.patterns
-                    .restore_pattern_with_slice::<{ Color::Black }, { $direction }>(slice, cache);
-                self.patterns
-                    .restore_pattern_with_slice::<{ Color::White }, { $direction }>(slice, cache);
+                self.patterns.restore_pattern_with_slice::<{ Color::Black }, { $direction }>(slice, cache);
+                self.patterns.restore_pattern_with_slice::<{ Color::White }, { $direction }>(slice, cache);
             }};
         }
 
-        restore_slice!(&mut self.slices.horizontal_slices[pos.row_usize()], Direction::Horizontal, pos.col());
-        restore_slice!(&mut self.slices.vertical_slices[pos.col_usize()], Direction::Vertical, pos.row());
+        restore_slice!(&mut self.slices.horizontal_slices[pos.row_usize()], Direction::Horizontal);
+        restore_slice!(&mut self.slices.vertical_slices[pos.col_usize()], Direction::Vertical);
+
         if let Some(slice) = self.slices.ascending_slice_mut(pos) {
-            let slice_idx = pos.col() - slice.start_col;
-            restore_slice!(slice, Direction::Ascending, slice_idx);
+            restore_slice!(slice, Direction::Ascending);
         }
+
         if let Some(slice) = self.slices.descending_slice_mut(pos) {
-            let slice_idx = pos.col() - slice.start_col;
-            restore_slice!(slice, Direction::Descending, slice_idx);
+            restore_slice!(slice, Direction::Descending);
         }
 
         self.patterns.indexes = snapshot.indexes;

@@ -104,20 +104,6 @@ impl Slice {
     }
 
     #[inline(always)]
-    pub fn has_potential_pattern<const C: Color>(&self) -> bool {
-        let stones = self.stones[C];
-        let blocks = self.blocks::<C>();
-
-        // reject O X . . O X
-        let exposed = stones & !(blocks << 1) & !(blocks >> 1);
-
-        // accept O X . . . X O
-        let closed_five = stones & (stones >> 4) & (blocks << 1) & (blocks >> 5);
-
-        exposed | closed_five != 0
-    }
-
-    #[inline(always)]
     pub fn blocks<const C: Color>(&self) -> u16 {
         u16::MAX << self.length | self.stones[!C]
     }
@@ -182,20 +168,29 @@ impl Slices {
         }
     };
 
+    #[inline(always)]
     pub fn set(&mut self, color: Color, pos: Pos) {
-        self.horizontal_slices[pos.row_usize()].set_mut(color, pos.col());
-        self.vertical_slices[pos.col_usize()].set_mut(color, pos.row());
+        self.for_each_slice_mut(pos, |slice, idx| slice.set_mut(color, idx));
+    }
 
-        if let Some(ascending_slice) = Self::ascending_slice_idx(pos).map(|idx|
-            &mut self.ascending_slices[idx]
-        ) {
-            ascending_slice.set_mut(color, pos.col() - ascending_slice.start_col)
+    #[inline(always)]
+    pub fn unset(&mut self, color: Color, pos: Pos) {
+        self.for_each_slice_mut(pos, |slice, idx| slice.unset_mut(color, idx));
+    }
+
+    #[inline(always)]
+    fn for_each_slice_mut(&mut self, pos: Pos, apply: impl Fn(&mut Slice, u8)) {
+        apply(&mut self.horizontal_slices[pos.row_usize()], pos.col());
+        apply(&mut self.vertical_slices[pos.col_usize()], pos.row());
+
+        if let Some(slice) = self.ascending_slice_mut(pos) {
+            let idx = pos.col() - slice.start_col;
+            apply(slice, idx);
         }
 
-        if let Some(descending_slice) = Self::descending_slice_idx(pos).map(|idx|
-            &mut self.descending_slices[idx]
-        ) {
-            descending_slice.set_mut(color, pos.col() - descending_slice.start_col)
+        if let Some(slice) = self.descending_slice_mut(pos) {
+            let idx = pos.col() - slice.start_col;
+            apply(slice, idx);
         }
     }
 

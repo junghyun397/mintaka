@@ -1,4 +1,4 @@
-use crate::notation::color::Color;
+use crate::notation::color::{Color, ColorContainer};
 use crate::notation::rule::RuleKind;
 use crate::slice::Slice;
 use crate::slice_pattern::ExtendedMatch::{Any, NotSingleSelfStone, NotSelfStone, SelfStone};
@@ -37,24 +37,43 @@ impl SlicePattern {
     }
 }
 
+const WINDOW_PADDING: usize = 3;
+const WINDOW_PADDING_MASK: u64 = (1 << (2 * WINDOW_PADDING)) - 1;
+
 impl Slice {
     #[inline(always)]
     pub fn calculate_slice_pattern<const R: RuleKind, const C: Color>(&self) -> SlicePattern {
-        // padding = 3
-        let extended_stones: usize = (self.stones[C] as usize) << 3;
-        let extended_blocks: usize = (self.blocks::<C>() as usize) << 3 | 0b111;
+        match R {
+            RuleKind::Renju => self.scan_pattern_windows::<C, C>(),
+            RuleKind::Gomoku => self.scan_pattern_windows::<C, { Color::Black }>(),
+            RuleKind::Freestyle => self.scan_pattern_windows::<C, { Color::White }>(),
+        }
+    }
+
+    #[inline(always)]
+    fn scan_pattern_windows<const C: Color, const RC: Color>(&self) -> SlicePattern {
+        let key = if C == RC { self.key } else {
+            ((self.key       & 0b0101_0101_0101_0101_0101_0101_0101_0101) << 1)
+                | ((self.key & 0b1010_1010_1010_1010_1010_1010_1010_1010) >> 1)
+        };
+
+        let mut windows = ((key as u64) << (2 * WINDOW_PADDING)) | WINDOW_PADDING_MASK;
+        let extended_stones = (self.stones[C] as usize) << WINDOW_PADDING;
+
+        let radius = if RC == Color::Black { 2 } else { 3 };
+
+        let start = (self.stones[C].trailing_zeros() as usize).saturating_sub(radius);
+        let end = (u16::BITS - self.stones[C].leading_zeros()) as usize;
+        let end = (self.length as usize - 1).min(end + radius - 1);
+
+        windows >>= 2 * start;
 
         let mut acc: SlicePattern = SlicePattern::EMPTY;
-        for shift in 0 .. self.length as usize - 1 {
-            let stones = (extended_stones >> shift) & 0x00FF;
-            let blocks = (extended_blocks >> shift) & 0x00FF;
+        for shift in start .. end {
+            let window = windows as u16;
+            windows >>= 2;
 
-            lookup_patterns::<R, C>(
-                &mut acc,
-                shift,
-                encode_vector_match_key(stones, blocks),
-                extended_stones,
-            );
+            lookup_patterns::<RC>(&mut acc, shift, window, extended_stones);
         }
 
         acc
@@ -62,26 +81,23 @@ impl Slice {
 }
 
 #[inline(always)]
-fn lookup_patterns<const R: RuleKind, const C: Color>(
+fn lookup_patterns<const C: Color>(
     acc: &mut SlicePattern,
     shift: usize,
-    key: usize,
+    window: u16,
     stones: usize,
 ) {
-    let patch_pointer = match (R, C) {
-        (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) => SLICE_PATTERN_LUT.vector.black[key],
-        (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) => SLICE_PATTERN_LUT.vector.white[key],
-    };
+    let patch_pointer = SLICE_PATTERN_LUT.vector[window as usize][C] as usize;
 
     if patch_pointer != 0 {
-        let slice_patch_data = unsafe { match (R, C) {
-            (RuleKind::Renju, Color::Black) | (RuleKind::Gomoku, _) =>
-                SLICE_PATTERN_LUT.patch.black.get_unchecked(patch_pointer as usize),
-            (RuleKind::Renju, Color::White) | (RuleKind::Freestyle, _) =>
-                SLICE_PATTERN_LUT.patch.white.get_unchecked(patch_pointer as usize),
-        } };
+        let slice_patch_data = unsafe {
+            match C {
+                Color::Black => SLICE_PATTERN_LUT.patch.black.get_unchecked(patch_pointer),
+                Color::White => SLICE_PATTERN_LUT.patch.white.get_unchecked(patch_pointer),
+            }
+        };
 
-        let lane_shift = (shift as isize - 3) * 8;
+        let lane_shift = (shift as isize - WINDOW_PADDING as isize) * 8;
 
         if slice_patch_data.patch_mask != 0 {
             acc.patterns |= shift_and_fit_u128(slice_patch_data.patch_mask, lane_shift);
@@ -108,11 +124,9 @@ fn lookup_patterns<const R: RuleKind, const C: Color>(
 
 #[inline(always)]
 fn shift_and_fit_u128(x: u64, shift: isize) -> u128 {
-    if shift < 0 {
-        (x as u128) >> -shift
-    } else {
-        (x as u128) << shift
-    }
+    // rotate_left n = rotate_left mod n 128
+    // rotate_left -8 == rotate_left 120 == rotate_right 8
+    (x as u128).rotate_left(shift as u32)
 }
 
 #[inline(always)]
@@ -126,20 +140,7 @@ fn increase_closed_four(mut copied: u128, mask: u128) -> u128 {
 
 const VECTOR_MATCH_LUT_SIZE: usize = u16::MAX as usize + 1;
 
-// attempted 3^8 + 1 lookup table using base-3 and nibble-based indexing,
-// but observed over 60% slowdown due to pipeline stalls.
-// to avoid pipeline stalls, use simpler indexing.
-#[inline]
-const fn encode_vector_match_key(stones: usize, blocks: usize) -> usize {
-    (blocks << 8) | stones
-}
-
-// 128 KiB
-#[repr(align(32))]
-struct VectorMatchLut {
-    black: [u8; VECTOR_MATCH_LUT_SIZE],
-    white: [u8; VECTOR_MATCH_LUT_SIZE],
-}
+type VectorMatchLut = [ColorContainer<u8>; VECTOR_MATCH_LUT_SIZE];
 
 #[derive(Copy, Clone)]
 enum ExtendedMatch {
@@ -233,6 +234,7 @@ struct PatchLut {
     white: [SlicePatchData; WHITE_LUT_SIZE],
 }
 
+#[repr(C, align(64))]
 struct SlicePatternLut {
     vector: VectorMatchLut,
     patch: PatchLut,
@@ -242,30 +244,10 @@ struct SlicePatternLut {
 
 static SLICE_PATTERN_LUT: SlicePatternLut = build_slice_pattern_lut();
 
-#[allow(unused_mut)]
+#[allow(clippy::large_unopt_stack_frames)]
 const fn build_slice_pattern_lut() -> SlicePatternLut {
-    let mut slice_pattern_lut = {
-        let initial_patch_data = SlicePatchData::EMPTY;
-
-        SlicePatternLut {
-            vector: VectorMatchLut {
-                black: [0; VECTOR_MATCH_LUT_SIZE],
-                white: [0; VECTOR_MATCH_LUT_SIZE],
-            },
-            patch: PatchLut {
-                black: [initial_patch_data; BLACK_LUT_SIZE],
-                white: [initial_patch_data; WHITE_LUT_SIZE],
-            },
-            _dbg_black_lut_length: 0,
-            _dbg_white_lut_length: 0,
-        }
-    };
-
-    let mut temp_vector_match_lut_black: [[u8; 4]; VECTOR_MATCH_LUT_SIZE] = [[0; 4]; VECTOR_MATCH_LUT_SIZE];
-    let mut temp_vector_match_lut_white: [[u8; 4]; VECTOR_MATCH_LUT_SIZE] = [[0; 4]; VECTOR_MATCH_LUT_SIZE];
-
-    let mut patch_top_black: usize = 0;
-    let mut patch_top_white: usize = 0;
+    let mut black = PatternLutAccumulator::<{ Color::Black }, BLACK_LUT_SIZE>::EMPTY;
+    let mut white = PatternLutAccumulator::<{ Color::White }, WHITE_LUT_SIZE>::EMPTY;
 
     macro_rules! fill_array {
         ($a:expr) => ([$a, "", "", ""]);
@@ -280,35 +262,16 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
             embed_pattern!(white, $mirror, $pattern, $($patch),+);
         };
         ($color:ident,asymmetry,long-pattern,$left:ident,$pattern:literal,$right:ident,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, extended_match($left, $right), $pattern, fill_array!($($patch),+));
-            flash_pattern!($color, rev=true, extended_match($right, $left), $pattern, fill_array!($($patch),+));
+            $color.insert($pattern, fill_array!($($patch),+), false, extended_match($left, $right));
+            $color.insert($pattern, fill_array!($($patch),+), true, extended_match($right, $left));
         };
         ($color:ident,symmetry,$pattern:literal,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, 0, $pattern, fill_array!($($patch),+));
+            $color.insert($pattern, fill_array!($($patch),+), false, 0);
         };
         ($color:ident,asymmetry,$pattern:literal,$($patch:literal),+) => {
-            flash_pattern!($color, rev=false, 0, $pattern, fill_array!($($patch),+));
-            flash_pattern!($color, rev=true, 0, $pattern, fill_array!($($patch),+));
+            $color.insert($pattern, fill_array!($($patch),+), false, 0);
+            $color.insert($pattern, fill_array!($($patch),+), true, 0);
         };
-    }
-
-    macro_rules! flash_pattern {
-        (black,rev=$rev:expr,$extended_match:expr,$pattern:literal,$patches:expr) => {
-            flash_pattern!(rev=$rev, temp_vector_match_lut_black, slice_pattern_lut.patch.black, patch_top_black, $extended_match, $pattern, $patches);
-        };
-        (white,rev=$rev:expr,$extended_match:expr,$pattern:literal,$patches:expr) => {
-            flash_pattern!(rev=$rev, temp_vector_match_lut_white, slice_pattern_lut.patch.white, patch_top_white, $extended_match, $pattern, $patches);
-        };
-        (rev=$rev:expr,$vector_expr:expr,$patch_expr:expr,$patch_top_expr:expr,$extended_match:expr,$pattern:literal,$patches:expr) => {{
-            let patch_pointer = find_or_insert_patch(
-                &mut $patch_expr,
-                &mut $patch_top_expr,
-                build_slice_patch_data($extended_match, $rev, $patches)
-            );
-
-            let vector_variants = parse_vector_variant_literal($pattern, $rev);
-            flash_vector_variants(&mut $vector_expr, patch_pointer, vector_variants, 0, 0, 0);
-        }};
     }
 
     // potential-three
@@ -465,111 +428,103 @@ const fn build_slice_pattern_lut() -> SlicePatternLut {
     embed_pattern!(white, asymmetry, "OOO.O", "OOO5O");
     embed_pattern!(white, asymmetry, "OOOO.", "OOOO5");
 
-    slice_pattern_lut._dbg_black_lut_length = compress_pattern_lut(
-        temp_vector_match_lut_black,
-        &mut slice_pattern_lut.vector.black,
-        &mut slice_pattern_lut.patch.black,
-        patch_top_black
-    );
+    let mut vector = [ColorContainer::splat(0); VECTOR_MATCH_LUT_SIZE];
+    black.compress_into(&mut vector);
+    white.compress_into(&mut vector);
 
-    slice_pattern_lut._dbg_white_lut_length = compress_pattern_lut(
-        temp_vector_match_lut_white,
-        &mut slice_pattern_lut.vector.white,
-        &mut slice_pattern_lut.patch.white,
-        patch_top_white
-    );
-
-    slice_pattern_lut
+    SlicePatternLut {
+        vector,
+        patch: PatchLut { black: black.patches, white: white.patches },
+        _dbg_black_lut_length: black.patch_count,
+        _dbg_white_lut_length: white.patch_count,
+    }
 }
 
-const fn flash_vector_variant(
-    lut: &mut [[u8; 4]; VECTOR_MATCH_LUT_SIZE],
-    patch_pointer: usize,
-    variants: VectorVariants,
-    depth: usize,
-    stones: u16,
-    blocks: u16
-) {
-    if depth < 7 {
-        flash_vector_variants(lut, patch_pointer, variants, depth + 1, stones, blocks)
-    } else {
-        let lut_key = encode_vector_match_key(stones as usize, blocks as usize);
+struct PatternLutAccumulator<const C: Color, const N: usize> {
+    buckets: [[u8; 4]; VECTOR_MATCH_LUT_SIZE],
+    patches: [SlicePatchData; N],
+    patch_count: usize,
+}
 
-        let mut bucket = lut[lut_key];
+impl<const C: Color, const N: usize> PatternLutAccumulator<C, N> {
+    const EMPTY: Self = Self {
+        buckets: [[0; 4]; VECTOR_MATCH_LUT_SIZE],
+        patches: [SlicePatchData::EMPTY; N],
+        patch_count: 1,
+    };
 
-        const_for!(idx in 0, 4; {
-            if bucket[idx] == 0 {
-                bucket[idx] = patch_pointer as u8;
-                lut[lut_key] = bucket;
-                return;
+    const fn insert(&mut self, pattern: &str, patches: [&str; 4], reversed: bool, extended_match: u16) {
+        let patch = build_slice_patch_data(extended_match, reversed, patches);
+        let index = self.find_or_insert_patch(patch);
+        let variants = parse_vector_variant_literal(pattern, reversed);
+
+        self.insert_variants(&variants, 0, 0, index);
+    }
+
+    const fn insert_variants(&mut self, variants: &VectorVariants, depth: usize, key: usize, index: u8) {
+        if depth == variants.len() {
+            let bucket = &mut self.buckets[key];
+            const_for!(idx in 0, bucket.len(); {
+                if bucket[idx] == 0 {
+                    bucket[idx] = index;
+                    return;
+                }
+            });
+
+            unreachable!()
+        }
+
+        let shift = depth * 2;
+        let variant = variants[depth];
+
+        if variant.stone {
+            let stone = (C as usize + 1) << shift;
+            self.insert_variants(variants, depth + 1, key | stone, index);
+        }
+
+        if variant.block {
+            let opponent = (C.reversed() as usize + 1) << shift;
+            let boundary = 0b11 << shift;
+
+            self.insert_variants(variants, depth + 1, key | opponent, index);
+            self.insert_variants(variants, depth + 1, key | boundary, index);
+        }
+
+        if variant.empty {
+            self.insert_variants(variants, depth + 1, key, index);
+        }
+    }
+
+    const fn find_or_insert_patch(&mut self, patch: SlicePatchData) -> u8 {
+        const_for!(idx in 0, self.patch_count; {
+            if self.patches[idx].equals(patch) {
+                return idx as u8;
             }
         });
 
-        unreachable!()
-    }
-}
+        let index = self.patch_count;
+        self.patches[index] = patch;
+        self.patch_count += 1;
 
-const fn flash_vector_variants(
-    lut: &mut [[u8; 4]; VECTOR_MATCH_LUT_SIZE],
-    patch_pointer: usize,
-    variants: VectorVariants,
-    depth: usize,
-    stones: u16,
-    blocks: u16
-) {
-    if variants[depth].stone {
-        let new_stones = (0b1 << depth) | stones;
-        flash_vector_variant(lut, patch_pointer, variants, depth, new_stones, blocks);
+        index as u8
     }
 
-    if variants[depth].block {
-        let new_blocks = (0b1 << depth) | blocks;
-        flash_vector_variant(lut, patch_pointer, variants, depth, stones, new_blocks);
+    const fn compress_into(&mut self, vector: &mut VectorMatchLut) {
+        const_for!(key in 0, self.buckets.len(); {
+            let bucket = self.buckets[key];
+            vector[key].0[C as usize] = if bucket[1] == 0 {
+                bucket[0]
+            } else {
+                let mut merged = SlicePatchData::EMPTY;
+
+                const_for!(idx in 0, bucket.len(); {
+                    merged = merged.merge(self.patches[bucket[idx] as usize]);
+                });
+
+                self.find_or_insert_patch(merged)
+            };
+        });
     }
-
-    if variants[depth].empty {
-        flash_vector_variant(lut, patch_pointer, variants, depth, stones, blocks);
-    }
-}
-
-const fn find_or_insert_patch<const N: usize>(
-    patches: &mut [SlicePatchData; N],
-    patch_top: &mut usize,
-    candidate: SlicePatchData
-) -> usize {
-    const_for!(idx in 0, *patch_top + 1; {
-        if patches[idx].equals(candidate) {
-            return idx;
-        }
-    });
-
-    *patch_top += 1;
-    patches[*patch_top] = candidate;
-    *patch_top
-}
-
-const fn compress_pattern_lut<const N: usize>(
-    temp_vector: [[u8; 4]; VECTOR_MATCH_LUT_SIZE],
-    vector: &mut [u8; VECTOR_MATCH_LUT_SIZE],
-    patch: &mut [SlicePatchData; N],
-    mut patch_top: usize
-) -> usize {
-    const_for!(idx in 0, temp_vector.len(); {
-        let patch_pointer_bucket = temp_vector[idx];
-        vector[idx] = if patch_pointer_bucket[1] != 0 {
-            let mut merged = SlicePatchData::EMPTY;
-
-            const_for!(i in 0, 4; {
-                merged = merged.merge(patch[patch_pointer_bucket[i] as usize]);
-            });
-
-            find_or_insert_patch(patch, &mut patch_top, merged) as u8
-        } else {
-            patch_pointer_bucket[0]
-        };
-    });
-
-    patch_top + 1
 }
 
 const fn build_slice_patch_data(extended_match: u16, reversed: bool, sources: [&str; 4]) -> SlicePatchData {

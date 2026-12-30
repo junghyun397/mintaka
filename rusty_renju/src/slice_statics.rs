@@ -20,6 +20,19 @@ impl Slice {
         calculate_five_in_a_rows(self.stones[C]).lowest_one()
     }
 
+    #[inline(always)]
+    pub fn has_potential_pattern<const C: Color>(&self) -> bool {
+        let open = !self.blocks::<C>();
+        let two = open & (open >> 1);
+        let five = two & (two >> 2) & (open >> 4);
+
+        let stones = self.stones[C];
+        let middle = (stones >> 1) | (stones >> 2) | (stones >> 3);
+        let both_ends = stones & (stones >> 4);
+
+        five & (middle | both_ends) != 0
+    }
+
     pub fn three_blocks<const R: RuleKind, const C: Color>(&self, index: usize) -> u16 {
         if R == RuleKind::Renju && C == Color::Black {
             let (stones, _) = self.calculate_window::<5>(C, index);

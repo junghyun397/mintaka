@@ -220,7 +220,7 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
     #[inline]
     pub fn play(&mut self, state: &mut GameState<R>, pos: Pos) {
         if !self.snapshot_valid {
-            self.pattern_snapshots[self.ply] = state.board.pattern_snapshot();
+            state.board.record_pattern_snapshot(&mut self.pattern_snapshots[self.ply]);
         }
 
         let recovery = state.play_mut(pos);

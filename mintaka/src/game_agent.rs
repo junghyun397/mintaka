@@ -256,7 +256,7 @@ impl<const R: RuleKind> GameAgent<R> {
         let tt_view = self.tt.view();
 
         if self.lmr_table.require_rebuild(config.workers) {
-            self.lmr_table = Box::new(LmrTable::build(config.workers));
+            *self.lmr_table = LmrTable::build(config.workers);
         }
 
         let (main_td, result) = search_scope!(|s| {

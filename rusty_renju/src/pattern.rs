@@ -27,6 +27,7 @@ pub const POTENTIAL_FOUR :u8            = 0b0000_0010;
 pub const FIVE: u8                      = 0b0000_0001;
 
 pub const LOWER_THREAT: u8              = ANY_FOUR | OPEN_THREE;
+pub const POTENTIAL: u8                 = POTENTIAL_THREE | POTENTIAL_FOUR;
 
 pub const PATTERN_SIZE: usize = 256;
 
@@ -111,6 +112,11 @@ impl Pattern {
 
     pub fn has_any_fours(&self) -> bool {
         self.count_any_four() > 1
+    }
+
+    pub fn has_fork_four<const R: RuleKind>(&self, color: Color) -> bool {
+        (!(R == RuleKind::Renju && color == Color::Black) && self.has_any_fours())
+            || self.has_open_four()
     }
 
     pub fn count_open_three(&self) -> u32 {
@@ -249,6 +255,14 @@ impl<const R: RuleKind> Patterns<R> {
         })
     }
 
+    pub fn fork_four_field(&self, color: Color) -> Bitfield {
+        if R == RuleKind::Renju && color == Color::Black {
+            self.indexes[color].open_fours
+        } else {
+            self.indexes[color].open_fours | self.indexes[color].double_fours
+        }
+    }
+
     pub fn effective_fork_four_field(&self, color: Color) -> Bitfield {
         if R == RuleKind::Renju && color == Color::Black {
             self.indexes[color].open_fours & !self.forbidden_field
@@ -347,7 +361,7 @@ impl<const R: RuleKind> Patterns<R> {
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub fn clear_pattern_with_slice<const C: Color, const D: Direction>(
         &mut self, slice: &mut Slice, positions: &mut Bitfield,
     ) -> u16 {
@@ -394,9 +408,15 @@ impl PatternUpdate for &mut Bitfield {
     fn record_position<const R: RuleKind, const C: Color>(
         &mut self, patterns: &mut Patterns<R>, idx: usize, changed: u8,
     ) {
-        let pattern = patterns.field[C][idx];
-        patterns.indexes[C].update_position(idx, changed, pattern);
         self.set_idx(idx);
+
+        if (changed & !POTENTIAL) == 0 {
+            return
+        }
+
+        let pattern = patterns.field[C][idx];
+
+        patterns.indexes[C].update_position(idx, changed, pattern);
 
         if C == Color::Black && R == RuleKind::Renju && pattern.is_forbidden_unchecked() {
             patterns.candidate_forbidden_field.set_idx(idx);

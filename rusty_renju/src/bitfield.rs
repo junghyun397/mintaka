@@ -53,14 +53,6 @@ impl Bitfield {
         self.is_hot_idx(pos.idx_usize())
     }
 
-    pub const fn is_cold_idx(&self, idx: usize) -> bool {
-        !self.is_hot_idx(idx)
-    }
-
-    pub const fn is_cold(&self, pos: Pos) -> bool {
-        !self.is_hot_idx(pos.idx_usize())
-    }
-
     pub const fn or_bit_idx(&mut self, idx: usize, bit: bool) {
         self.0[idx / 64] |= (bit as u64) << (idx % 64);
     }
@@ -95,12 +87,6 @@ impl Bitfield {
             .sum()
     }
 
-    pub fn count_colds(&self) -> u32 {
-        self.0.iter()
-            .map(|x| x.count_zeros())
-            .sum()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item=bool> + '_ {
         BitfieldIterator {
             chunks: self.0,
@@ -118,6 +104,10 @@ impl Bitfield {
     }
 
     pub fn first_pos(&self) -> Option<Pos> {
+        if self.is_empty() {
+            return None;
+        }
+
         let chunks = self.0;
 
         if chunks[0] != 0 {
@@ -134,7 +124,7 @@ impl Bitfield {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0 == Self::ZERO_FILLED.0
+        self.to_simd() == Simd::splat(0)
     }
 
     fn to_simd(self) -> Simd<u64, 4> {
@@ -274,7 +264,7 @@ impl Iterator for BitfieldHotBitsIterator {
     type Item = usize;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let chunk_idx = self.chunk_mask.lowest_one()? as usize;
+        let chunk_idx = (self.chunk_mask & 0b1111).lowest_one()? as usize;
         let idx = chunk_idx * 64 + self.chunks[chunk_idx].trailing_zeros() as usize;
 
         self.chunks[chunk_idx] &= self.chunks[chunk_idx] - 1;
