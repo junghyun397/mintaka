@@ -203,7 +203,10 @@ fn execute_command<const R: RuleKind>(
 
             TextProtocolResponse::Ack
         }
-        TextCommand::Board => TextProtocolResponse::Multiline(format_board(session.state(), false)),
+        TextCommand::Board => TextProtocolResponse::Multiline {
+            content: session.state().board.to_string(),
+            log: false,
+        },
         TextCommand::History => TextProtocolResponse::Response(session.state().history.to_string()),
         TextCommand::Version => TextProtocolResponse::Response(format!(
             "rule={}, rusty-renju={}, mintaka={}", R, rusty_renju::VERSION, mintaka::VERSION
@@ -251,7 +254,7 @@ fn execute_command<const R: RuleKind>(
         }
         TextCommand::PlayGen(pos) => {
             if let Some(result) = session.play(pos)?.result {
-                stdio_out(Ok(TextProtocolResponse::Log(format_board(session.state(), true))));
+                stdio_out(Ok(log_board(session.state())));
 
                 TextProtocolResponse::Response(result.to_string())
             } else {
@@ -259,7 +262,7 @@ fn execute_command<const R: RuleKind>(
                 let result = session.play(best.best_move)?;
                 session.apply_turn(&best);
 
-                stdio_out(Ok(TextProtocolResponse::Log(format_board(session.state(), true))));
+                stdio_out(Ok(log_board(session.state())));
 
                 if let Some(result) = result.result {
                     stdio_out(Ok(TextProtocolResponse::Log(format_best_move(&best))));
@@ -277,9 +280,9 @@ fn execute_command<const R: RuleKind>(
 
 enum TextProtocolResponse {
     Log(String),
+    Multiline { content: String, log: bool },
     Response(String),
     Ack,
-    Multiline(String),
 }
 
 fn stdio_out(text_protocol_response: Result<TextProtocolResponse, String>) {
@@ -288,14 +291,18 @@ fn stdio_out(text_protocol_response: Result<TextProtocolResponse, String>) {
             eprintln!("% {}", message);
             return;
         }
+        Ok(TextProtocolResponse::Multiline { content, log: true }) => {
+            eprintln!("%\x02\n{}\x03", content);
+            return;
+        }
+        Ok(TextProtocolResponse::Multiline { content, log: false }) => {
+            println!("=\x02\n{}\x03", content);
+        }
         Ok(TextProtocolResponse::Response(response)) => {
             println!("= {}", response);
         }
         Ok(TextProtocolResponse::Ack) => {
             println!("=");
-        }
-        Ok(TextProtocolResponse::Multiline(content)) => {
-            println!("=\x02\n{}\x03", content);
         }
         Err(error) => {
             println!("? {}", error);
@@ -324,11 +331,10 @@ fn format_best_move(best: &BestMove) -> String {
     )
 }
 
-fn format_board<const R: RuleKind>(state: &GameState<R>, show_last_moves: bool) -> String {
-    if show_last_moves {
-        state.board.to_string_with_last_moves(state.history.last_action_pair())
-    } else {
-        state.board.to_string()
+fn log_board<const R: RuleKind>(state: &GameState<R>) -> TextProtocolResponse {
+    TextProtocolResponse::Multiline {
+        content: state.board.to_string_with_last_moves(state.history.last_action_pair()),
+        log: true
     }
 }
 

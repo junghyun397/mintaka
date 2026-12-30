@@ -18,6 +18,7 @@ use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
 use std::cmp::Reverse;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use rusty_renju::utils::empty::Empty;
 
 pub const KILLER_MOVE_SLOTS: usize = 2;
 
@@ -34,7 +35,7 @@ pub struct RootMove {
 
 impl RootMove {
     pub fn new(pos: Pos) -> Self {
-        let mut pv = PrincipalVariation::EMPTY;
+        let mut pv = PrincipalVariation::empty();
         pv.set(pos);
 
         Self {
@@ -223,13 +224,13 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             state.board.record_pattern_snapshot(&mut self.pattern_snapshots[self.ply]);
         }
 
-        let recovery = state.play_mut(pos);
-        self.recovery_states[self.ply] = recovery;
+        let recovery_slot = &mut self.recovery_states[self.ply];
+        state.play_into(pos, recovery_slot);
 
         #[cfg(feature = "neural-eval")]
-        self.evaluator.play(pos, recovery.undo_cache.artifact);
+        self.evaluator.play(pos, &recovery_slot.delta_cache.artifact);
         #[cfg(not(feature = "neural-eval"))]
-        self.evaluator.update(&state.board, recovery.undo_cache.artifact, pos);
+        self.evaluator.play(&state.board, &recovery_slot.delta_cache.artifact, pos);
 
         self.ply += 1;
         self.snapshot_valid = false;
@@ -237,15 +238,16 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
     }
 
     #[inline]
-    pub fn undo(&mut self, state: &mut GameState<R>, pos: Pos) {
+    pub fn undo(&mut self, state: &mut GameState<R>, _pos: Pos) {
         self.ply -= 1;
-        let artifact = state.undo_mut(&self.recovery_states[self.ply], &self.pattern_snapshots[self.ply]);
+        state.undo_from(&self.recovery_states[self.ply], &self.pattern_snapshots[self.ply]);
+
         self.snapshot_valid = true;
 
         #[cfg(feature = "neural-eval")]
-        self.evaluator.undo(pos, artifact);
+        self.evaluator.undo(_pos, &self.recovery_states[self.ply].delta_cache.artifact);
         #[cfg(not(feature = "neural-eval"))]
-        self.evaluator.update(&state.board, artifact, pos);
+        self.evaluator.undo();
     }
 
     pub fn push_killer(&mut self, pos: Pos) {

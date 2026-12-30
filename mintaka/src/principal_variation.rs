@@ -2,22 +2,39 @@ use crate::utils::depth;
 use rusty_renju::impl_debug_from_display;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use std::fmt::{Display, Formatter};
+use std::mem::MaybeUninit;
 use std::ops::Deref;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
+use rusty_renju::utils::empty::Empty;
 
 #[cfg_attr(feature = "typeshare", typeshare(serialized_as = "Vec<MaybePos>"))]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "Vec<MaybePos>"))]
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone)]
 pub struct PrincipalVariation {
-    line: [MaybePos; depth::MAX_PLY],
+    line: [MaybeUninit<MaybePos>; depth::MAX_PLY],
     top: usize,
 }
 
-impl PrincipalVariation {
-    pub const EMPTY: Self = Self { line: [MaybePos::NONE; depth::MAX_PLY], top: 0 };
+impl PartialEq for PrincipalVariation {
+    fn eq(&self, other: &Self) -> bool {
+        self.deref() == other.deref()
+    }
+}
 
+impl Eq for PrincipalVariation {}
+
+impl Empty for PrincipalVariation {
+    fn empty() -> Self {
+        Self {
+            line: [MaybeUninit::uninit(); depth::MAX_PLY],
+            top: 0,
+        }
+    }
+}
+
+impl PrincipalVariation {
     pub fn clear(&mut self) {
         self.top = 0;
     }
@@ -27,7 +44,7 @@ impl PrincipalVariation {
     }
 
     pub fn set(&mut self, head: Pos) {
-        self.line[0] = head.into();
+        self.line[0].write(head.into());
         self.top = 1;
     }
 
@@ -44,10 +61,10 @@ impl PrincipalVariation {
         assert!(top <= depth::MAX_PLY, "moves longer than max ply");
 
         for (slot, pos) in self.line[..N].iter_mut().zip(prefix) {
-            *slot = pos.into();
+            slot.write(pos.into());
         }
 
-        self.line[N .. top].copy_from_slice(rest);
+        self.line[N .. top].write_copy_of_slice(rest);
         self.top = top;
     }
 }
@@ -56,7 +73,7 @@ impl Deref for PrincipalVariation {
     type Target = [MaybePos];
 
     fn deref(&self) -> &Self::Target {
-        &self.line[..self.top]
+        unsafe { self.line[..self.top].assume_init_ref() }
     }
 }
 
@@ -73,15 +90,16 @@ impl TryFrom<Vec<MaybePos>> for PrincipalVariation {
 
     fn try_from(vec: Vec<MaybePos>) -> Result<Self, Self::Error> {
         let top = vec.len();
-        
+
         if top > depth::MAX_PLY {
             return Err("moves longer than max ply");
         }
 
-        let mut line = [MaybePos::NONE; depth::MAX_PLY];
-        line[..top].copy_from_slice(&vec);
+        let mut pv = Self::empty();
+        pv.line[..top].write_copy_of_slice(&vec);
+        pv.top = top;
 
-        Ok(Self { line, top })
+        Ok(pv)
     }
 }
 

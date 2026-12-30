@@ -83,6 +83,18 @@ impl Slice {
     }
 
     #[inline(always)]
+    pub const fn slices_idx<const D: Direction>(slice_idx: u8) -> usize {
+        let offset = match D {
+            Direction::Horizontal => 0,
+            Direction::Vertical => pos::U_BOARD_WIDTH,
+            Direction::Ascending => pos::U_BOARD_WIDTH * 2,
+            Direction::Descending => pos::U_BOARD_WIDTH * 2 + DIAGONAL_SLICE_AMOUNT,
+        };
+
+        offset + slice_idx as usize
+    }
+
+    #[inline(always)]
     pub fn calculate_slice_idx(&self, direction: Direction, pos: Pos) -> usize {
         match direction {
             Direction::Vertical => pos.row_usize(),

@@ -32,13 +32,13 @@ impl<const R: RuleKind> Empty for GameState<R> {
 #[derive(Debug, Copy, Clone)]
 pub struct RecoveryState {
     pub movegen_field: Bitfield,
-    pub undo_cache: DeltaCache,
+    pub delta_cache: DeltaCache,
 }
 
 impl RecoveryState {
     pub const EMPTY: Self = Self {
         movegen_field: Bitfield::ZERO_FILLED,
-        undo_cache: DeltaCache::EMPTY,
+        delta_cache: DeltaCache::EMPTY,
     };
 }
 
@@ -54,7 +54,7 @@ impl<const R: RuleKind> GameState<R> {
     }
 
     pub fn undo(mut self, recovery_state: &RecoveryState, pattern_snapshot: &PatternSnapshot) -> Self {
-        self.undo_mut(recovery_state, pattern_snapshot);
+        self.undo_from(recovery_state, pattern_snapshot);
         self
     }
 
@@ -63,13 +63,19 @@ impl<const R: RuleKind> GameState<R> {
         self
     }
 
-    pub fn play_mut(&mut self, pos: Pos) -> RecoveryState {
-        let movegen_field = self.movegen_window.movegen_field;
+    pub fn play_mut(&mut self, pos: Pos) {
         self.history.set_mut(pos);
         self.movegen_window.imprint_window(0, pos);
 
-        let unset_cache = self.board.set_mut(pos);
-        RecoveryState { movegen_field, undo_cache: unset_cache }
+        let _: () = self.board.set_mut(pos);
+    }
+
+    pub fn play_into(&mut self, pos: Pos, recovery_buf: &mut RecoveryState) {
+        recovery_buf.movegen_field = self.movegen_window.movegen_field;
+        self.history.set_mut(pos);
+        self.movegen_window.imprint_window(0, pos);
+
+        recovery_buf.delta_cache = self.board.set_mut(pos);
     }
 
     pub fn pass_mut(&mut self) {
@@ -77,18 +83,18 @@ impl<const R: RuleKind> GameState<R> {
         self.history.pass_mut();
     }
 
-    pub fn undo_mut(&mut self, recovery_state: &RecoveryState, pattern_snapshot: &PatternSnapshot) -> MoveArtifact {
+    pub fn undo_from(&mut self, recovery_state: &RecoveryState, pattern_snapshot: &PatternSnapshot) {
         self.movegen_window.movegen_field = recovery_state.movegen_field;
 
         if let Some(action) = self.history.pop_mut() {
             if let Some(pos) = action.ok() {
-                return self.board.restore_mut(pos, &recovery_state.undo_cache, pattern_snapshot);
+                self.board.restore_mut(pos, &recovery_state.delta_cache, pattern_snapshot);
+
+                return;
             }
 
             self.board.unpass_mut();
         }
-
-        MoveArtifact::empty()
     }
 
     pub fn undo_rebuild_mut(&mut self) -> MoveArtifact {

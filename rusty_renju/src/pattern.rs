@@ -11,7 +11,8 @@ use crate::utils::empty::Empty;
 use crate::{assert_struct_sizes, repeat, slice_statics, step_idx};
 use std::ops::Deref;
 
-pub const NONE: u8 = 0b0000_0000;
+pub const NONE: u8                      = 0b0000_0000;
+pub const ALL: u8                       = 0b1111_1111;
 
 pub const CLOSED_FOURS: u8              = 0b1100_0000;
 pub const CLOSED_FOUR_SINGLE: u8        = 0b1000_0000;
@@ -104,6 +105,10 @@ impl Pattern {
 
     pub fn has_open_four(&self) -> bool {
         self.has::<OPEN_FOUR>()
+    }
+
+    pub fn has_potential_four(&self) -> bool {
+        self.has::<{ POTENTIAL_FOUR }>()
     }
 
     pub fn has_open_threes(&self) -> bool {
@@ -285,9 +290,11 @@ impl<const R: RuleKind> Patterns<R> {
     pub fn update_pattern_with_slice<const C: Color, const D: Direction>(
         &mut self, slice: &mut Slice, positions: &mut Bitfield,
     ) -> u16 {
+        self.update_overline_field::<C, D>(slice);
+
         let slice_pattern = slice.calculate_slice_pattern::<R, C>();
 
-        let touched_bitmask = match (slice.pattern_bitmap[C] == 0, slice_pattern.is_empty()) {
+        match (slice.pattern_bitmap[C] == 0, slice_pattern.is_empty()) {
             (false, true) => self.clear_pattern_with_slice::<C, D>(slice, positions),
             (_, false) => {
                 let old_slice_pattern = self.slices[C].get::<D>(slice.idx);
@@ -301,11 +308,7 @@ impl<const R: RuleKind> Patterns<R> {
                 changed_bitmask
             },
             _ => 0
-        };
-
-        self.update_overline_field::<C, D>(slice);
-
-        touched_bitmask
+        }
     }
 
     fn record_fives<const C: Color, const D: Direction>(&mut self, slice: &Slice, slice_pattern: SlicePattern) {

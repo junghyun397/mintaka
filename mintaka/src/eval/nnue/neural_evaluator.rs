@@ -40,11 +40,11 @@ impl<const R: RuleKind> NeuralEvaluator<R> {
         }
     }
 
-    pub fn play(&mut self, pos: Pos, artifact: MoveArtifact) {
+    pub fn play(&mut self, pos: Pos, artifact: &MoveArtifact) {
         self.accumulator.play(pos, artifact.positions);
     }
 
-    pub fn undo(&mut self, pos: Pos, artifact: MoveArtifact) {
+    pub fn undo(&mut self, pos: Pos, artifact: &MoveArtifact) {
         self.accumulator.undo(pos, artifact.positions);
     }
 

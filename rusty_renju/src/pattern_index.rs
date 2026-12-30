@@ -1,7 +1,7 @@
 use crate::bitfield::Bitfield;
 use crate::notation::direction::Direction;
-use crate::notation::pos;
 use crate::pattern::Pattern;
+use crate::slice::Slice;
 use crate::slice_pattern::SlicePattern;
 use crate::utils::empty::Empty;
 use crate::{pattern, slice};
@@ -67,21 +67,11 @@ impl SlicePatterns {
 
     #[inline(always)]
     pub fn get<const D: Direction>(&self, slice_idx: u8) -> SlicePattern {
-        self.0[Self::local_slice_idx::<D>(slice_idx as usize)]
+        self.0[Slice::slices_idx::<D>(slice_idx)]
     }
 
     #[inline(always)]
     pub fn set<const D: Direction>(&mut self, slice_idx: u8, pattern: SlicePattern) {
-        self.0[Self::local_slice_idx::<D>(slice_idx as usize)] = pattern;
-    }
-
-    #[inline(always)]
-    fn local_slice_idx<const D: Direction>(slice_idx: usize) -> usize {
-        (match D {
-            Direction::Horizontal => 0,
-            Direction::Vertical => pos::U_BOARD_WIDTH,
-            Direction::Ascending => pos::U_BOARD_WIDTH * 2,
-            Direction::Descending => pos::U_BOARD_WIDTH * 2 + slice::DIAGONAL_SLICE_AMOUNT,
-        }) + slice_idx
+        self.0[Slice::slices_idx::<D>(slice_idx)] = pattern;
     }
 }

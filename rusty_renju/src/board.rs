@@ -184,9 +184,9 @@ impl<const R: RuleKind> Board<R> {
         self.incremental_update::<{ MoveType::Unset }, U>(pos)
     }
 
-    pub fn restore_mut(&mut self, pos: Pos, cache: &DeltaCache, index_cache: &PatternSnapshot) -> MoveArtifact {
+    pub fn restore_mut(&mut self, pos: Pos, cache: &DeltaCache, index_cache: &PatternSnapshot) {
         self.undo_stone(pos);
-        self.restore_update(pos, cache, index_cache)
+        self.restore_update(pos, cache, index_cache);
     }
 
     pub fn pass_mut(&mut self) {
@@ -307,7 +307,7 @@ impl<const R: RuleKind> Board<R> {
         slot.forbidden_field = self.patterns.forbidden_field;
     }
 
-    fn restore_update(&mut self, pos: Pos, cache: &DeltaCache, snapshot: &PatternSnapshot) -> MoveArtifact {
+    fn restore_update(&mut self, pos: Pos, cache: &DeltaCache, snapshot: &PatternSnapshot) {
         macro_rules! restore_slice {
             ($slice:expr, $direction:expr) => {{
                 let slice = $slice;
@@ -332,8 +332,6 @@ impl<const R: RuleKind> Board<R> {
         self.patterns.candidate_overline_field = snapshot.candidate_overline_field;
         self.patterns.candidate_forbidden_field = snapshot.candidate_forbidden_field;
         self.patterns.forbidden_field = snapshot.forbidden_field;
-
-        cache.artifact
     }
 
     fn validate_patterns<const M: MoveType>(&mut self) {

@@ -46,7 +46,7 @@ mod test_movegen {
             let mut move_picker = MovePicker::init_new(MaybePos::NONE, None, false);
 
             let mut heatmap = [f32::NAN; pos::BOARD_SIZE];
-            while let Some(MainMoveEntry { pos, ordering_score: score, .. }) = move_picker.next(&mut td, &state) {
+            while let Some((score, MainMoveEntry { pos, .. })) = move_picker.next(&mut td, &state) {
                 heatmap[pos.idx_usize()] = score as f32;
 
                 print!("{:?}, ", (pos, score));
