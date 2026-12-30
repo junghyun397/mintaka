@@ -16,6 +16,7 @@ use rusty_renju::bitfield::Bitfield;
 use rusty_renju::notation::pos::{self, MaybePos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
+use rusty_renju::utils::empty::Empty;
 use crate::movegen::move_list::MainMoveEntry;
 
 const RAZORING_MAX_DEPTH: Depth = Depth::from_i32(2);
@@ -68,10 +69,10 @@ pub fn iterative_deepening<const R: RuleKind, TH: ThreadType>(
 ) -> SearchResult {
     let position_hash = state.board.hash_key;
 
-    let mut pv = PrincipalVariation::EMPTY;
+    let mut pv = PrincipalVariation::empty();
     let mut result = SearchResult {
         score: Score::DRAW,
-        pv: PrincipalVariation::EMPTY,
+        pv: PrincipalVariation::empty(),
         depth: Depth::ZERO,
         selective_depth: Depth::ZERO,
     };
@@ -258,7 +259,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     td.selective_depth = td.selective_depth.max(Depth::from_i32(td.ply as i32));
 
     let excluded_move = td.ss[td.ply].excluded_move;
-    let mut child_pv = PrincipalVariation::EMPTY;
+    let mut child_pv = PrincipalVariation::empty();
 
     let mut threat_responses = None;
 
@@ -517,15 +518,22 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     let mut move_picker = MovePicker::init_new(tt_move, threat_responses, use_policy);
 
-    let width = if NT::IS_ROOT || threat_responses.is_some() || singular_search {
+    let width = if NT::IS_ROOT
+        || singular_search
+        || (threat_responses.is_some() && (NT::IS_PV || alpha.is_mate()))
+    {
         pos::BOARD_SIZE
     } else {
-        let plies = (depth_left.value() as usize).div_ceil(Depth::SCALE as usize);
-        1 + plies * (1 + usize::from(NT::IS_PV || is_improving))
+        let plies = depth_left.to_i32_ceil() as usize;
+        let wide = if threat_responses.is_some() { cut_node } else { NT::IS_PV || is_improving };
+
+        1 + plies * (1 + usize::from(wide))
     };
 
+    let mut policy_leader = i16::MIN;
+
     'position_search: while (move_number < width || best_score.is_lose())
-        && let Some(MainMoveEntry { pos, history_score, is_quiet, .. }) = move_picker.next(td, state)
+        && let Some((ordering_score, MainMoveEntry { pos, history_score, is_quiet, policy_score })) = move_picker.next(td, state)
     {
         if !state.board.is_legal_move(pos)
             || excluded_move == pos.into()
@@ -547,15 +555,35 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
         move_number += 1;
 
+        if ordering_score != move_generator::TT_MOVE_SCORE {
+            policy_leader = policy_leader.max(policy_score);
+        }
+
         // late move reduction
         let reduction = if can_reduce && move_number > 1 + usize::from(NT::IS_ROOT)
             && (threat_responses.is_none() || !best_score.is_lose())
         {
-            let base = params::LMR_BASE + td.lmr_table.lookup(depth_left, move_number);
+            let mut reduction = params::LMR_BASE + td.lmr_table.lookup(depth_left, move_number);
+
             let node = cut_node as i32 - NT::IS_PV as i32;
             let history = (history_score < params::LMR_BAD_HISTORY) as i32 - (history_score > 0) as i32;
 
-            (base + params::LMR_STEP * (node + history)).max(Depth::ZERO)
+            reduction += params::LMR_STEP * (node + history);
+            reduction = reduction.max(Depth::ZERO);
+
+            // policy gap reduction
+            if use_policy
+                && !NT::IS_ROOT
+                && !singular_search
+                && !best_score.is_lose() && !alpha.is_mate()
+            {
+                let gap = policy_leader - policy_score - params::ORDERING_UNIT as i16;
+                let extra = (i32::from(gap) * Depth::SCALE / 64).clamp(0, 3 * Depth::SCALE);
+
+                reduction += Depth::from_value(extra);
+            }
+
+            reduction
         } else {
             Depth::ZERO
         };
@@ -605,13 +633,12 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         searched.set(pos);
 
         // extension
-        let extend_three = on_three && threat_responses.is_none()
-            && !state.board.patterns.indexes[state.board.player].has_any_four()
-            && !state.board.patterns.effective_fork_four_field(!state.board.player).is_empty();
-
         let extension = if singular {
             params::SINGULAR_EXTENSION
-        } else if extend_three {
+        } else if on_three && threat_responses.is_none() // extend three
+            && !state.board.patterns.indexes[state.board.player].has_any_four()
+            && !state.board.patterns.effective_fork_four_field(!state.board.player).is_empty()
+        {
             params::THREE_EXTENSION
         } else {
             Depth::ZERO
@@ -620,13 +647,6 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let full_depth = depth_left + extension;
         let child_depth = full_depth - Depth::UNIT;
 
-        let mut probe_depth = reduced_depth(full_depth, reduction) - Depth::UNIT;
-        if cut_node && pruning_eval.is_some() && move_number <= EARLY_CUT_MOVECOUNT
-            && state.board.patterns.five_pos[!state.board.player][0].is_none()
-        {
-            probe_depth = probe_depth.max(EARLY_CUT_MIN_DEPTH.min(child_depth));
-        }
-
         let nodes_before = td.batch_counter.count_local_exact();
 
         let score = if move_number == 1 { // full-window search
@@ -634,6 +654,13 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
                 td, &mut child_pv, state, child_depth, -beta, -alpha, !NT::IS_PV && !cut_node,
             )
         } else { // zero-window search
+            let mut probe_depth = reduced_depth(full_depth, reduction) - Depth::UNIT;
+            if cut_node && pruning_eval.is_some() && move_number <= EARLY_CUT_MOVECOUNT
+                && state.board.patterns.five_pos[!state.board.player][0].is_none()
+            {
+                probe_depth = probe_depth.max(EARLY_CUT_MIN_DEPTH.min(child_depth));
+            }
+
             let mut score = -pvs::<R, TH, OffPVNode>(
                 td, &mut child_pv, state, probe_depth, -alpha - 1, -alpha, true,
             );

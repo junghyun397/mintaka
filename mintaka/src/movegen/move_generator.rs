@@ -1,6 +1,6 @@
 use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
-use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList, MainMoveEntry, MainMoveList};
+use crate::movegen::move_list::{EndgameMoveList, MainMoveEntry, MainMoveList};
 use crate::search_endgame::EndgameSearchKind;
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
@@ -12,7 +12,6 @@ use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::Pos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::Score;
-use rusty_renju::utils::empty::Empty;
 
 pub const TT_MOVE_SCORE: i16 = Score::MATE.value_i32() as i16 - 300;
 
@@ -35,25 +34,26 @@ pub fn generate_moves<const R: RuleKind>(
     let killers = td.killers[td.ply];
 
     for pos in field.iter_hot_pos() {
-        let idx = pos.idx_usize();
-        let (main_history, bonus_history) = history.score(
-            pos,
-            state.board.patterns.field[state.board.player][idx],
-            state.board.patterns.field[!state.board.player][idx]
-        );
-
         #[cfg(feature = "neural-eval")]
         let policy_score = policy.as_ref().map(|policy| POLICY_WEIGHT * policy.score(pos));
         #[cfg(not(feature = "neural-eval"))]
         let policy_score: Option<i16> = None;
 
         let base = policy_score.unwrap_or_else(|| pattern_ordering::score(&state.board, pos));
+
+        let (main_history, bonus_history) = history.score(
+            pos,
+            state.board.patterns.field[state.board.player][pos.idx_usize()],
+            state.board.patterns.field[!state.board.player][pos.idx_usize()]
+        );
         let killer_bonus = if killers.contains(&pos.into()) { params::KILLER_BONUS } else { 0 };
 
-        buffer.push(MainMoveEntry {
+        let ordering_score = base + bonus_history + killer_bonus;
+
+        buffer.push(ordering_score, MainMoveEntry {
             pos,
-            ordering_score: base + bonus_history + killer_bonus,
             history_score: main_history,
+            policy_score: policy_score.unwrap_or_default(),
             is_quiet: is_quiet(&state.board, pos),
         });
     }
@@ -77,7 +77,7 @@ pub fn generate_fork_four_responses<const R: RuleKind>(board: &Board<R>, threats
 
 pub fn generate_three_four_responses<const R: RuleKind>(board: &Board<R>, three_fours: Bitfield) -> Option<Bitfield> {
     let counters = three_fours.iter_hot_pos()
-        .filter_map(|three_four_pos| search_statics::find_three_four_response::<R, true>(board, three_four_pos))
+        .filter_map(|attack| search_statics::find_three_four_response::<R, true>(board, !board.player, attack))
         .map(|defense| search_statics::find_four_extensions_from(board, board.player, defense))
         .reduce(|a, b| a | b)?;
 
@@ -107,11 +107,11 @@ pub fn generate_three_four_responses<const R: RuleKind>(board: &Board<R>, three_
     Some(responses & board.legal_field(board.player))
 }
 
-pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind>(
+pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, const FULL_GEN: bool>(
+    buffer: &mut EndgameMoveList,
     state: &GameState<R>,
-) -> EndgameMoveList {
-    let mut moves = EndgameMoveList::empty();
-
+    recent_pos: Pos,
+) {
     let indexes = &state.board.patterns.indexes[state.board.player];
     let mut field = indexes.fours();
 
@@ -119,19 +119,25 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind
         field |= indexes.open_threes;
     }
 
-    for pos in field.iter_hot_pos() {
-        moves.push(EndgameMoveEntry { pos, score: 0 });
-    }
+    let near_field = field & ENDGAME_MOVEGEN_COMPACT_MASK_LUT[recent_pos.idx_usize()];
 
-    moves
+    for pos in field.iter_hot_pos() {
+        if FULL_GEN
+            || near_field.is_hot(pos)
+            || state.board.patterns.field[state.board.player][pos.idx_usize()].has_potential_four()
+        {
+            let score = pattern_ordering::score(&state.board, pos);
+
+            buffer.push(score, pos);
+        }
+    }
 }
 
 pub fn generate_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, const FILTER: u8>(
+    buffer: &mut EndgameMoveList,
     state: &GameState<R>,
     recent_four: Pos,
-) -> EndgameMoveList {
-    let mut moves = EndgameMoveList::empty();
-
+) {
     let indexes = &state.board.patterns.indexes[state.board.player];
     let mut field = indexes.fours();
 
@@ -148,18 +154,24 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, con
             continue;
         }
 
-        moves.push(EndgameMoveEntry {
-            pos,
-            score: pattern_ordering::score(&state.board, pos),
-        });
-    }
+        let score = pattern_ordering::score(&state.board, pos);
 
-    moves
+        buffer.push(score, pos);
+    }
 }
+
 pub fn is_quiet<const R: RuleKind>(board: &Board<R>, pos: Pos) -> bool {
     !board.patterns.field[board.player][pos.idx_usize()].is_tactical()
         && !board.patterns.field[!board.player][pos.idx_usize()].has_open_three()
 }
+
+static ENDGAME_MOVEGEN_COMPACT_MASK_LUT: [Bitfield; pos::BOARD_SIZE] = build_imprint_mask_lut([
+    0b10101,
+    0b01110,
+    0b11011,
+    0b01110,
+    0b10101,
+]);
 
 static ENDGAME_MOVEGEN_IMPRINT_MASK_LUT: [Bitfield; pos::BOARD_SIZE] = build_imprint_mask_lut([
     0b100010001,

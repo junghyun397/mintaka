@@ -9,76 +9,102 @@ use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
 use rusty_renju::{pattern, slice_statics};
 
-pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &GameState<R>, ply: usize) -> (MaybeScore, MaybePos) {
-    let mate_in_ply = |mate_in: usize, score: fn(usize) -> Score, pos: MaybePos| {
-        if config.draw_in.is_some_and(|limit| state.len() + mate_in > limit as usize) {
-            (Score::DRAW.into(), pos)
-        } else {
-            (score(ply + mate_in).into(), pos)
-        }
-    };
+fn mate_in_ply<const R: RuleKind>(
+    config: &Config, state: &GameState<R>, ply: usize,
+    mate_in: usize, score: fn(usize) -> Score, pos: MaybePos,
+) -> (MaybeScore, MaybePos) {
+    if config.draw_in.is_some_and(|limit| state.len() + mate_in > limit as usize) {
+        (Score::DRAW.into(), pos)
+    } else {
+        (score(ply + mate_in).into(), pos)
+    }
+}
 
+pub fn find_immediate_win<const R: RuleKind>(config: &Config, state: &GameState<R>, ply: usize) -> (MaybeScore, MaybePos) {
     // five
     if let Some(pos) = state.board.patterns.five_pos[state.board.player][0].ok() {
-        return mate_in_ply(1, Score::win_in, pos.into())
+        return mate_in_ply(config, state, ply, 1, Score::win_in, pos.into())
     }
-
-    let effective_fork_fours = state.board.patterns.effective_fork_four_field(state.board.player);
 
     // opponent-five
     if let five_pos = state.board.patterns.five_pos[!state.board.player]
         && let Some(pos) = five_pos[0].ok()
     {
         if state.board.is_player_renju_black() && !state.board.is_legal_move(pos) {
-            return mate_in_ply(2, Score::lose_in, MaybePos::NONE)
+            return mate_in_ply(config, state, ply, 2, Score::lose_in, MaybePos::NONE)
         }
 
         if five_pos[1].is_some() {
-            return mate_in_ply(2, Score::lose_in, pos.into())
+            return mate_in_ply(config, state, ply, 2, Score::lose_in, pos.into())
         }
 
-        if effective_fork_fours.is_hot(pos) {
-            return mate_in_ply(3, Score::win_in, pos.into())
+        if state.board.patterns.field[state.board.player][pos.idx_usize()]
+            .has_fork_four::<R>(state.board.player)
+        {
+            return mate_in_ply(config, state, ply, 3, Score::win_in, pos.into())
         }
 
         return (MaybeScore::NONE, pos.into())
     }
 
     // open-or-double-four
-    if let Some(pos) = effective_fork_fours.first_pos() {
-        return mate_in_ply(3, Score::win_in, pos.into());
+    if let Some(pos) = state.board.patterns.effective_fork_four_field(state.board.player).first_pos() {
+        return mate_in_ply(config, state, ply, 3, Score::win_in, pos.into());
     }
 
+    let possible_fork = if state.board.is_player_renju_black() {
+        state.board.patterns.effective_fork_three_four_field(Color::Black)
+    } else if state.board.is_opponent_renju_black() {
+        state.board.patterns.indexes[Color::White].open_threes
+            | (state.board.patterns.indexes[Color::White].closed_fours & state.board.patterns.forbidden_field)
+    } else {
+        state.board.patterns.indexes[state.board.player].open_threes
+    };
+
+    if !possible_fork.is_empty() {
+        return match state.board.player {
+            Color::Black => find_fork_win::<R, { Color::Black }>(config, state, ply),
+            Color::White => find_fork_win::<R, { Color::White }>(config, state, ply),
+        }
+    }
+
+    (MaybeScore::NONE, MaybePos::NONE)
+}
+
+#[inline(never)]
+fn find_fork_win<const R: RuleKind, const C: Color>(
+    config: &Config, state: &GameState<R>, ply: usize,
+) -> (MaybeScore, MaybePos) {
     // forbidden
-    if state.board.is_opponent_renju_black()
+    if R == RuleKind::Renju && C == Color::White
         && let Some(pos) = find_forbidden_win(&state.board)
     {
-        return mate_in_ply(3, Score::win_in, pos.into())
+        return mate_in_ply(config, state, ply, 3, Score::win_in, pos.into())
     }
 
     // three-four fork
-    if let Some(pos) = state.board.patterns.effective_fork_three_four_field(state.board.player).iter_hot_pos()
-        .find(|&attack| find_three_four_response::<R, false>(&state.board, attack).is_some())
+    if let Some(pos) = state.board.patterns.effective_fork_three_four_field(C).iter_hot_pos()
+        .find(|&attack| find_three_four_response::<R, false>(&state.board, C, attack).is_some())
     {
-        return mate_in_ply(5, Score::win_in, pos.into())
+        return mate_in_ply(config, state, ply, 5, Score::win_in, pos.into())
     }
 
     // double three
-    if !state.board.is_player_renju_black() {
-        let counter_fours = state.board.patterns.indexes[!state.board.player].fours();
-        let mut candidates = state.board.patterns.indexes[state.board.player].open_threes;
+    if R != RuleKind::Renju || C != Color::Black {
+        let counter_fours = state.board.patterns.indexes[!C].fours();
+        let mut candidates = state.board.patterns.indexes[C].open_threes;
 
         if !counter_fours.is_empty() {
-            candidates &= state.board.patterns.indexes[!state.board.player].open_fours;
+            candidates &= state.board.patterns.indexes[!C].open_fours;
             if candidates.is_empty() || counter_fours.count_hots() != 3 {
                 return (MaybeScore::NONE, MaybePos::NONE)
             }
         }
 
         if let Some(pos) = candidates.iter_hot_pos()
-            .find(|pos| state.board.patterns.field[state.board.player][pos.idx_usize()].has_open_threes())
+            .find(|pos| state.board.patterns.field[C][pos.idx_usize()].has_open_threes())
         {
-            return mate_in_ply(5, Score::win_in, pos.into())
+            return mate_in_ply(config, state, ply, 5, Score::win_in, pos.into())
         }
     }
 
@@ -142,8 +168,9 @@ pub fn find_fork_four_responses<const R: RuleKind>(board: &Board<R>, fork_four_p
     Some(responses)
 }
 
-pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(board: &Board<R>, three_four_pos: Pos) -> Option<Pos> {
-    let attacker = if DEFENSE { !board.player } else { board.player };
+pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(
+    board: &Board<R>, attacker: Color, three_four_pos: Pos,
+) -> Option<Pos> {
     let renju_black = R == RuleKind::Renju && attacker == Color::Black;
 
     let (attack_direction, defense_pos) = find_closed_four_response(board, attacker, three_four_pos)?;

@@ -1,9 +1,8 @@
-use crate::eval::pattern_ordering;
 use crate::game_state::GameState;
 use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
-use crate::movegen::move_generator::{TT_MOVE_SCORE, generate_endgame_moves, generate_full_endgame_moves};
-use crate::movegen::move_list::{EndgameMoveEntry, EndgameMoveList};
+use crate::movegen::move_generator;
+use crate::movegen::move_list::EndgameMoveList;
 use crate::principal_variation::PrincipalVariation;
 use crate::search_statics;
 use crate::thread_data::ThreadData;
@@ -17,7 +16,8 @@ use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
-use rusty_renju::pattern;
+use rusty_renju::pattern::{self, Pattern};
+use rusty_renju::utils::empty::Empty;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
 
@@ -35,6 +35,9 @@ pub const fn min_endgame_stones<const T: EndgameSearchKind>() -> u8 {
         EndgameSearchKind::Forced => 6,
     }
 }
+
+const STRONG_VCF_COMPLEX: u8 = pattern::OPEN_THREE | pattern::POTENTIAL_FOUR;
+const VCF_COMPLEX: u8 = STRONG_VCF_COMPLEX | pattern::POTENTIAL_THREE;
 
 struct EndgameContext {
     stand_pat_ply: usize,
@@ -124,14 +127,16 @@ pub fn quiescence_search<const R: RuleKind, const T: EndgameSearchKind>(
         beta, is_pv,
     };
 
+    let previous_pos = state.history.last_action_pair()[0];
+
     match T {
         EndgameSearchKind::VCF => {
             match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, Score>(
-                    td, &context, pv, state, pos::CENTER, depth_left, 0, alpha,
+                    td, &context, pv, state, previous_pos, Pattern::default(), depth_left, 0, alpha,
                 ),
                 Color::White => try_vcf::<R, { Color::White }, _, Score>(
-                    td, &context, pv, state, pos::CENTER, depth_left, 0, alpha,
+                    td, &context, pv, state, previous_pos, Pattern::default(), depth_left, 0, alpha,
                 ),
             }
         },
@@ -151,15 +156,15 @@ pub fn endgame_proof<const R: RuleKind, const T: EndgameSearchKind>(
         beta: Score::INF, is_pv: true,
     };
 
-    let mut pv = PrincipalVariation::EMPTY;
+    let mut pv = PrincipalVariation::empty();
     let proof = match T {
         EndgameSearchKind::VCF => {
             match state.board.player {
                 Color::Black => try_vcf::<R, { Color::Black }, _, SequenceProof>(
-                    td, &context, &mut pv, state, pos::CENTER, Depth::ZERO, 0, Score::NEG_INF,
+                    td, &context, &mut pv, state, MaybePos::NONE, Pattern::default(), Depth::ZERO, 0, Score::NEG_INF,
                 ),
                 Color::White => try_vcf::<R, { Color::White }, _, SequenceProof>(
-                    td, &context, &mut pv, state, pos::CENTER, Depth::ZERO, 0, Score::NEG_INF,
+                    td, &context, &mut pv, state, MaybePos::NONE, Pattern::default(), Depth::ZERO, 0, Score::NEG_INF,
                 ),
             }
         },
@@ -181,7 +186,8 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     context: &EndgameContext,
     pv: &mut PrincipalVariation,
     state: &mut GameState<R>,
-    center_move: Pos,
+    previous_pos: MaybePos,
+    previous_pattern: Pattern,
     depth_left: Depth,
     vcf_ply: usize,
     mut alpha: Score,
@@ -345,27 +351,29 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             break 'search;
         }
 
-        let mut moves = if let Some(pos) = forced_move.ok() {
-            EndgameMoveList::unit(EndgameMoveEntry { pos, score: 0 })
-        } else if Pf::COMPLETE_PROOF {
-            generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }>(state)
-        } else if vcf_ply == 0 {
-            let mut moves = generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }>(state);
+        let mut moves = EndgameMoveList::empty();
 
-            for entry in moves.iter_mut() {
-                entry.score = pattern_ordering::score(&state.board, entry.pos);
-            }
-
-            moves
-        } else {
-            if vcf_ply < 8 {
-                generate_endgame_moves::<R, { EndgameSearchKind::VCF }, { pattern::NONE }>(state, center_move)
+        if let Some(pos) = forced_move.ok() {
+            moves.push(0, pos);
+        } else if !Pf::COMPLETE_PROOF && let Some(previous) = previous_pos.ok() {
+            if vcf_ply == 0 {
+                move_generator::generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }, false>(
+                    &mut moves, state, previous,
+                );
+            } else if vcf_ply < 4 || previous_pattern.has::<STRONG_VCF_COMPLEX>() {
+                move_generator::generate_endgame_moves::<R, { EndgameSearchKind::VCF }, { pattern::NONE }>(
+                    &mut moves, state, previous,
+                );
             } else {
-                generate_endgame_moves::<
-                    R, { EndgameSearchKind::VCF }, { pattern::OPEN_THREE | pattern::POTENTIAL_FOUR | pattern::POTENTIAL_THREE }
-                >(state, center_move)
+                move_generator::generate_endgame_moves::<R, { EndgameSearchKind::VCF }, VCF_COMPLEX>(
+                    &mut moves, state, previous,
+                );
             }
-        };
+        } else {
+            move_generator::generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }, true>(
+                &mut moves, state, pos::CENTER,
+            );
+        }
 
         if let Some(tt_move) = tt_move.ok()
             && state.board.is_legal_move(tt_move)
@@ -374,14 +382,14 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 |forced_move| tt_move == forced_move,
             )
         {
-            moves.push(EndgameMoveEntry { pos: tt_move, score: TT_MOVE_SCORE });
+            moves.push(move_generator::TT_MOVE_SCORE, tt_move);
         }
 
-        let mut child_pv = PrincipalVariation::EMPTY;
+        let mut child_pv = PrincipalVariation::empty();
 
         let mut plied_moves = Bitfield::ZERO_FILLED;
 
-        while let Some(EndgameMoveEntry { pos: four_pos, .. }) = moves.consume_best() {
+        while let Some((_, four_pos)) = moves.consume_best() {
             td.check_search_limit_conditional();
 
             if td.is_aborted() {
@@ -456,7 +464,8 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 td.play(state, response_pos);
 
                 let mut proof = try_vcf::<R, C, TH, Pf>(
-                    td, context, &mut child_pv, state, four_pos, depth_left - Depth::from_i32(2), vcf_ply + 2, alpha,
+                    td, context, &mut child_pv, state, four_pos.into(), player_pattern,
+                    depth_left - Depth::from_i32(2), vcf_ply + 2, alpha,
                 );
 
                 searched_response = response_pos.into();

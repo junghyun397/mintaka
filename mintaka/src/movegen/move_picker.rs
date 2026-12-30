@@ -42,7 +42,7 @@ impl<const R: RuleKind> MovePicker<R> {
         &mut self,
         td: &mut ThreadData<R, impl ThreadType>,
         state: &GameState<R>,
-    ) -> Option<MainMoveEntry> {
+    ) -> Option<(i16, MainMoveEntry)> {
         loop {
             match self.stage {
                 MoveStage::TT => {
@@ -51,12 +51,12 @@ impl<const R: RuleKind> MovePicker<R> {
                     if let Some(tt_move) = self.tt_move.ok()
                         && self.threat_responses.is_none_or(|field| field.is_hot(tt_move))
                     {
-                        return Some(MainMoveEntry {
+                        return Some((move_generator::TT_MOVE_SCORE, MainMoveEntry {
                             pos: tt_move,
-                            ordering_score: move_generator::TT_MOVE_SCORE,
                             is_quiet: move_generator::is_quiet(&state.board, tt_move),
                             history_score: 0,
-                        });
+                            policy_score: 0,
+                        }));
                     }
                 }
                 MoveStage::Generate => {
@@ -69,10 +69,10 @@ impl<const R: RuleKind> MovePicker<R> {
                     self.stage = MoveStage::Moves;
                 }
                 MoveStage::Moves => {
-                    let entry = self.moves_buffer.consume_best()?;
+                    let (score, entry) = self.moves_buffer.consume_best()?;
 
                     if self.tt_move != entry.pos.into() {
-                        return Some(entry);
+                        return Some((score, entry));
                     }
                 }
             }

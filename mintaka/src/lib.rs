@@ -1,3 +1,4 @@
+#![feature(int_roundings)]
 #![feature(min_adt_const_params)]
 #![feature(portable_simd)]
 #![cfg_attr(target_arch = "aarch64", feature(stdarch_aarch64_prefetch))]

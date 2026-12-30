@@ -35,6 +35,10 @@ impl Depth {
         self.0 / Self::SCALE
     }
 
+    pub const fn to_i32_ceil(self) -> i32 {
+        self.0.div_ceil(Self::SCALE)
+    }
+
     pub const fn fract(self) -> Self {
         Self(self.0 % Self::SCALE)
     }
