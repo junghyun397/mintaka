@@ -91,11 +91,11 @@ fn find_fork_win<const R: RuleKind, const C: Color>(
 
     // double three
     if R != RuleKind::Renju || C != Color::Black {
-        let counter_fours = state.board.patterns.indexes[!C].fours();
         let mut candidates = state.board.patterns.indexes[C].open_threes;
 
-        if !counter_fours.is_empty() {
+        if let Some(counter_fours) = state.board.patterns.indexes[!C].fours().ok() {
             candidates &= state.board.patterns.indexes[!C].open_fours;
+
             if candidates.is_empty() || counter_fours.count_hots() != 3 {
                 return (MaybeScore::NONE, MaybePos::NONE)
             }
@@ -202,6 +202,10 @@ pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(
     } else {
         Some(defense_pos)
     }
+}
+
+pub fn find_forbidden_forks<const R: RuleKind>(board: &Board<R>) -> Bitfield {
+    board.patterns.forbidden_field & board.patterns.indexes[Color::White].fours()
 }
 
 fn find_closed_four_response<const R: RuleKind>(board: &Board<R>, color: Color, closed_four_pos: Pos) -> Option<(Direction, Pos)> {

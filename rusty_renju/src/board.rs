@@ -400,9 +400,9 @@ impl<const R: RuleKind> Board<R> {
     fn validate_overlines<const M: MoveType>(&mut self) {
         if M == MoveType::Unset
             && self.player == Color::Black
-            && !self.patterns.candidate_overline_field.is_empty()
+            && let Some(overlines) = self.patterns.candidate_overline_field.ok()
         {
-            for overline_pos in self.patterns.candidate_overline_field.clone().iter_hot_pos() {
+            for overline_pos in overlines.iter_hot_pos() {
                 if !self.slices.simulate_set_slices(Color::Black, overline_pos)
                     .into_iter()
                     .any(slice_statics::contains_overline)

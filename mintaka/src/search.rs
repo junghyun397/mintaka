@@ -267,27 +267,28 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let (mut score, pos) = search_statics::find_immediate_win(&td.config, state, td.ply);
 
         if score.is_none() && pos.is_none() && depth_left > Depth::ZERO {
-            let fork_fours = state.board.patterns.effective_fork_four_field(!state.board.player);
-
-            if !fork_fours.is_empty() {
+            if let Some(fork_fours) = state.board.patterns.effective_fork_four_field(!state.board.player).ok() {
                 let mut responses = move_generator::generate_fork_four_responses(&state.board, fork_fours);
 
                 if let Some(excluded) = excluded_move.ok() {
                     responses.unset(excluded);
                 }
 
-                if responses.is_empty() {
+                threat_responses = responses.ok();
+
+                if threat_responses.is_none() {
                     score = if td.config.draw_in.is_some_and(|limit| state.len() + 4 > limit as usize) {
                         Score::DRAW
                     } else {
                         Score::lose_in(td.ply + 4)
                     }.into();
-                } else {
-                    threat_responses = Some(responses);
                 }
-            } else if let three_fours = state.board.patterns.effective_fork_three_four_field(!state.board.player)
-                && !three_fours.is_empty()
+            } else if state.board.is_player_renju_black()
+                && let Some(forbidden_forks) = search_statics::find_forbidden_forks(&state.board).ok()
+                && false // TODO
             {
+                threat_responses = Some(move_generator::generate_forbidden_fork_responses(&state.board, forbidden_forks));
+            } else if let Some(three_fours) = state.board.patterns.effective_fork_three_four_field(!state.board.player).ok() {
                 threat_responses = move_generator::generate_three_four_responses(&state.board, three_fours);
             }
         }

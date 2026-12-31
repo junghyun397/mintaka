@@ -86,6 +86,10 @@ impl Bitfield {
             .map(|x| x.count_ones())
             .sum()
     }
+    
+    pub fn ok(self) -> Option<Bitfield> {
+        (!self.is_empty()).then_some(self)
+    }
 
     pub fn iter(&self) -> impl Iterator<Item=bool> + '_ {
         BitfieldIterator {

@@ -121,6 +121,10 @@ pub fn generate_three_four_responses<const R: RuleKind>(board: &Board<R>, three_
     Some(responses & board.legal_field(board.player))
 }
 
+pub fn generate_forbidden_fork_responses<const R: RuleKind>(board: &Board<R>, forbidden_forks: Bitfield) -> Bitfield {
+    Bitfield::ZERO_FILLED
+}
+
 pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, const FULL_GEN: bool>(
     buffer: &mut EndgameMoveList,
     state: &GameState<R>,
