@@ -10,7 +10,7 @@ mod test_vcf {
 
     macro_rules! vcf {
         ($board:expr) => {{
-            let mut state = $board.into();
+            let mut state = $board.try_into().unwrap();
 
             let time = std::time::Instant::now();
 

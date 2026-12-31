@@ -1,5 +1,4 @@
 use crate::eval::pattern_ordering;
-use crate::game_state::GameState;
 use crate::movegen::move_list::{EndgameMoveList, MainMoveEntry, MainMoveList};
 use crate::search_endgame::EndgameSearchKind;
 use crate::thread_data::ThreadData;
@@ -7,6 +6,7 @@ use crate::thread_type::ThreadType;
 use crate::{params, search_statics};
 use rusty_renju::bitfield::{Bitfield, build_imprint_mask_lut};
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::Pos;
@@ -17,6 +17,20 @@ pub const TT_MOVE_SCORE: i16 = Score::MATE.value_i32() as i16 - 300;
 
 #[cfg(feature = "neural-eval")]
 const POLICY_WEIGHT: i16 = (params::ORDERING_UNIT / 32) as i16;
+
+pub fn movegen_mask(pos: Pos) -> Bitfield {
+    MOVEGEN_IMPRINT_MASK_LUT[pos.idx_usize()]
+}
+
+pub fn build_movegen_field(hot_field: &Bitfield) -> Bitfield {
+    let mut field = Bitfield::unit(pos::CENTER);
+
+    for pos in hot_field.iter_hot_pos() {
+        field |= movegen_mask(pos);
+    }
+
+    field
+}
 
 pub fn generate_moves<const R: RuleKind>(
     buffer: &mut MainMoveList,
@@ -126,9 +140,7 @@ pub fn generate_full_endgame_moves<const R: RuleKind, const T: EndgameSearchKind
             || near_field.is_hot(pos)
             || state.board.patterns.field[state.board.player][pos.idx_usize()].has_potential_four()
         {
-            let score = pattern_ordering::score(&state.board, pos);
-
-            buffer.push(score, pos);
+            buffer.push(pattern_ordering::score_endgame::<R, T>(&state.board, pos), pos);
         }
     }
 }
@@ -154,9 +166,7 @@ pub fn generate_endgame_moves<const R: RuleKind, const T: EndgameSearchKind, con
             continue;
         }
 
-        let score = pattern_ordering::score(&state.board, pos);
-
-        buffer.push(score, pos);
+        buffer.push(pattern_ordering::score_endgame::<R, T>(&state.board, pos), pos);
     }
 }
 
@@ -164,6 +174,18 @@ pub fn is_quiet<const R: RuleKind>(board: &Board<R>, pos: Pos) -> bool {
     !board.patterns.field[board.player][pos.idx_usize()].is_tactical()
         && !board.patterns.field[!board.player][pos.idx_usize()].has_open_three()
 }
+
+static MOVEGEN_IMPRINT_MASK_LUT: [Bitfield; pos::BOARD_SIZE] = build_imprint_mask_lut([
+    0b100010001,
+    0b011111110,
+    0b011111110,
+    0b011111110,
+    0b111101111,
+    0b011111110,
+    0b011111110,
+    0b011111110,
+    0b100010001,
+]);
 
 static ENDGAME_MOVEGEN_COMPACT_MASK_LUT: [Bitfield; pos::BOARD_SIZE] = build_imprint_mask_lut([
     0b10101,

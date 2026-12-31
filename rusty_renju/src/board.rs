@@ -141,12 +141,12 @@ impl<const R: RuleKind> Board<R> {
     }
 
     pub fn set(mut self, pos: Pos) -> Self {
-        self.set_mut::<()>(pos);
+        let _: () = self.set_mut(pos);
         self
     }
 
     pub fn unset(mut self, pos: Pos) -> Self {
-        self.unset_mut::<()>(pos);
+        let _: () = self.unset_mut(pos);
         self
     }
 

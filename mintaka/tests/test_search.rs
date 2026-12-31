@@ -3,7 +3,6 @@ mod test_search {
     use indoc::indoc;
     use mintaka::config::{Config, SearchObjective};
     use mintaka::game_agent::GameAgent;
-    use mintaka::game_state::GameState;
     use mintaka::protocol::response::NullResponseSender;
     use rusty_renju::board;
     use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -11,6 +10,7 @@ mod test_search {
     use std::time::Instant;
     use mintaka::protocol::nodes::Nodes;
     use mintaka::protocol::timer::Timer;
+    use rusty_renju::game_state::GameState;
     use rusty_renju::notation::rule::RuleKind;
 
     macro_rules! test_search {
@@ -20,7 +20,7 @@ mod test_search {
             config.initial_timer = Timer::fixed_nodes(Nodes::from_in_1k(100));
 
             let mut agent = {
-                let state: GameState<{ RuleKind::Renju }> = $source.into();
+                let state: GameState<{ RuleKind::Renju }> = $source.try_into().unwrap();
 
                 GameAgent::from_state(config, state)
             };

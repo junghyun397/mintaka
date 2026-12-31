@@ -1,4 +1,4 @@
-use crate::game_state::GameStateData;
+use rusty_renju::game_state::GameStateData;
 use rusty_renju::hash_key::HashKey;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos::{MaybePos, Pos};

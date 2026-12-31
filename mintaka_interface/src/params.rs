@@ -1,7 +1,7 @@
 use mintaka::config::Config;
-use mintaka::game_state::{GameState, GameStateData};
 use mintaka::protocol::time::{TimeUnit, TimeValue};
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::history::History;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
@@ -84,12 +84,11 @@ impl<const R: RuleKind> Params<R> {
             }
         }
 
-        let game_state = if let Some(history) = history {
-            Some(history.into())
-        } else if let Some(board) = board {
-            Some(GameStateData { board_data: (&board).into(), history: board.build_history() }.into())
-        } else {
-            None
+        let game_state = match (history, board) {
+            (Some(history), Some(board)) => Some(GameState { board, history }),
+            (Some(history), _) => Some(GameState::from(history)),
+            (_, Some(board)) => Some(GameState::try_from(board).map_err(|error| error.to_string())?),
+            _ => None,
         };
 
         let unit = config.initial_timer.time_unit;

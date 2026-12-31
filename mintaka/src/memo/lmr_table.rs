@@ -21,7 +21,7 @@ impl LmrTable {
 
     pub fn build(workers: u32) -> Self {
         let workers = workers.min(Self::MAX_WORKERS);
-        let worker_factor = 1.0 + f64::from(workers) / 100.0;
+        let worker_factor = 1.0 + workers as f64 / 100.0;
         let lmr_div = params::LMR_DIV * worker_factor;
 
         let depth_logs = std::array::from_fn(|i| {

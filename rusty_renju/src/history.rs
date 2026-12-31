@@ -9,15 +9,16 @@ use std::str::FromStr;
 #[cfg(feature = "typeshare")]
 use typeshare::typeshare;
 
-pub const MAX_HISTORY_SIZE: usize = 248;
+pub const MAX_HISTORY_SIZE: usize = 256 - 8;
 
 #[cfg_attr(feature = "typeshare", typeshare(serialized_as = "Vec<MaybePos>"))]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "Vec<MaybePos>"))]
 #[derive(Copy, Clone, Eq, PartialEq)]
+#[repr(align(8))]
 pub struct History {
     pub entries: [MaybePos; MAX_HISTORY_SIZE],
-    top: usize,
+    pub top: usize,
 }
 
 impl Empty for History {
@@ -56,10 +57,11 @@ impl History {
     };
 
     pub fn player(&self) -> Color {
-        match self.top % 2 {
-            0 => Color::Black,
-            _ => Color::White,
-        }
+        Color::player_from_moves(self.top)
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.top == MAX_HISTORY_SIZE
     }
 
     pub fn action(mut self, action: MaybePos) -> Self {
@@ -83,7 +85,7 @@ impl History {
     }
 
     pub fn action_mut(&mut self, action: MaybePos) {
-        assert!(self.top < pos::BOARD_SIZE);
+        assert!(self.top < MAX_HISTORY_SIZE);
 
         self.entries[self.top] = action;
         self.top += 1;
@@ -137,18 +139,6 @@ impl History {
     pub fn previous_action(&self) -> MaybePos {
         self.entries[self.top - 2]
     }
-
-    pub fn avg_distance(&self, pos: Pos, sample_size: usize) -> u8 {
-        if self.top == 0 {
-            return 0;
-        }
-
-        let sample_size = self.top.min(sample_size);
-
-        self.entries[self.top - sample_size .. self.top].iter()
-            .map(|&action| action.distance_or(pos, 0) as u16)
-            .sum::<u16>() as u8 / sample_size as u8
-    }
 }
 
 impl Display for History {
@@ -195,6 +185,10 @@ impl FromStr for History {
 
         while idx < bytes.len() {
             if let Some((pos, len)) = detect_token(&bytes[idx ..]) {
+                if history.len() == pos::BOARD_SIZE {
+                    return Err("history is too long");
+                }
+
                 history.set_mut(pos);
                 idx += len;
             } else {
@@ -235,7 +229,7 @@ impl TryFrom<Vec<MaybePos>> for History {
     fn try_from(value: Vec<MaybePos>) -> Result<Self, Self::Error> {
         let top = value.len();
 
-        if top > pos::BOARD_SIZE {
+        if top > MAX_HISTORY_SIZE || value.iter().filter(|action| action.is_some()).count() > pos::BOARD_SIZE {
             return Err(HistoryError::HistoryTooLong);
         }
 

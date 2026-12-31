@@ -1,8 +1,8 @@
-use crate::game_state::GameState;
 use crate::params;
 use crate::utils::depth::Depth;
 use rusty_renju::bitfield::Bitfield;
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::color::{Color, ColorContainer};
 use rusty_renju::notation::direction::Direction;
 use rusty_renju::notation::pos::{self, MaybePos, Pos};
@@ -117,7 +117,7 @@ impl HistoryTable {
         for color in Color::ALL {
             for entry in self.main[color].iter_mut() {
                 for score in &mut entry.quiet_three_four {
-                    *score = (f64::from(*score) * params::HT_AGEING_MUL) as i16;
+                    *score = (*score as f64 * params::HT_AGEING_MUL) as i16;
                 }
 
                 age_scores(entry.threats.as_flattened_mut());
@@ -197,13 +197,13 @@ fn quiet_three_four_index(pattern: Pattern) -> usize {
 }
 
 fn threat_index(pattern: Pattern) -> usize {
-    usize::from(
+    (
         (pattern[Direction::Horizontal] | pattern[Direction::Vertical])
             & pattern::LOWER_THREAT != 0
-    ) | (
-        usize::from(
-            (pattern[Direction::Ascending] | pattern[Direction::Descending])
-                & pattern::LOWER_THREAT != 0
+    ) as usize | (
+        (
+            ((pattern[Direction::Ascending] | pattern[Direction::Descending])
+                & pattern::LOWER_THREAT != 0) as usize
         ) << 1
     )
 }

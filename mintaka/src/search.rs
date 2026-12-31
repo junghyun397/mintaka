@@ -1,4 +1,3 @@
-use crate::game_state::GameState;
 use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator;
@@ -13,6 +12,7 @@ use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
 use rusty_renju::bitfield::Bitfield;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos::{self, MaybePos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
@@ -251,7 +251,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         return Score::DRAW;
     }
 
-    if td.ply >= depth::MAX_PLY {
+    if td.ply >= depth::MAX_PLY || state.history.is_full() {
         return td.evaluator.evaluate(&state.board);
     }
 
@@ -560,7 +560,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         }
 
         // late move reduction
-        let reduction = if can_reduce && move_number > 1 + usize::from(NT::IS_ROOT)
+        let reduction = if can_reduce && move_number > 1 + NT::IS_ROOT as usize
             && (threat_responses.is_none() || !best_score.is_lose())
         {
             let mut reduction = params::LMR_BASE + td.lmr_table.lookup(depth_left, move_number);

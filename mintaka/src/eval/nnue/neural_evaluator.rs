@@ -26,8 +26,8 @@ pub struct PolicyView<'a> {
     bias: &'a PolicyBias,
 }
 
-impl<const R: RuleKind> NeuralEvaluator<R> {
-    pub fn new() -> Self {
+impl<const R: RuleKind> Default for NeuralEvaluator<R> {
+    fn default() -> Self {
         let (model, embedding) = loader::reference::<R>();
 
         Self {
@@ -39,7 +39,9 @@ impl<const R: RuleKind> NeuralEvaluator<R> {
             policy_segments: Box::new([SegmentFeature::splat(0); BOARD_SIZE]),
         }
     }
+}
 
+impl<const R: RuleKind> NeuralEvaluator<R> {
     pub fn play(&mut self, pos: Pos, artifact: &MoveArtifact) {
         self.accumulator.play(pos, artifact.positions);
     }

@@ -1,6 +1,5 @@
 use mintaka::config::{Config, SearchObjective};
 use mintaka::game_agent::{ComputingResource, GameError};
-use mintaka::game_state::{GameState, GameStateData};
 use mintaka::memo::transposition_table::TranspositionTable;
 use mintaka::protocol::command::Command;
 use mintaka::protocol::nodes::Nodes;
@@ -9,6 +8,7 @@ use mintaka::protocol::time::{TimeUnit, TimeValue};
 use mintaka::protocol::timer::Timer;
 use mintaka_interface::session::{ConfigCommand, Session};
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
@@ -23,13 +23,13 @@ use std::time::Duration;
 const PROTOCOL_MARGIN_IN_MS: u64 = 30;
 const ENGINE_SYSTEM_MEMORY: ByteSize = ByteSize::from_mib(64);
 
-enum PiskvorkCommand {
+enum PiskvorkCommand<const R: RuleKind> {
     Start,
     Begin,
     Info(ConfigCommand),
     MaxMemory(Option<ByteSize>),
-    Board(Box<GameStateData>),
-    YxBoard(Box<GameStateData>),
+    Board(Box<GameState<R>>),
+    YxBoard(Box<GameState<R>>),
     Turn(Pos),
     Takeback,
     About,
@@ -56,7 +56,7 @@ pub fn piskvork_protocol<const R: RuleKind>() -> Result<(), GameError> {
 
 fn spawn_command_listener<const R: RuleKind>(
     aborted: Arc<AtomicBool>,
-    sender: mpsc::Sender<PiskvorkCommand>,
+    sender: mpsc::Sender<PiskvorkCommand<R>>,
 ) {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -89,7 +89,7 @@ fn spawn_command_listener<const R: RuleKind>(
 fn parse_command<const R: RuleKind>(
     line: &str,
     reader: &mut impl BufRead,
-) -> Result<Option<PiskvorkCommand>, PiskvorkError> {
+) -> Result<Option<PiskvorkCommand<R>>, PiskvorkError> {
     let mut args = line.split_whitespace();
     let command = args.next().ok_or(PiskvorkError::Error("command not provided".to_string()))?;
 
@@ -195,7 +195,12 @@ fn parse_command<const R: RuleKind>(
             let mut game_state = GameState::<R>::empty();
 
             for (pos, own) in sequence {
-                if own != (game_state.board.player == own_color) {
+                let pass = own != (game_state.board.player == own_color);
+                if game_state.len() + usize::from(pass) + 1 > rusty_renju::history::MAX_HISTORY_SIZE {
+                    return Err(PiskvorkError::Error("history is too long".to_string()));
+                }
+
+                if pass {
                     game_state.pass_mut();
                 }
 
@@ -203,10 +208,10 @@ fn parse_command<const R: RuleKind>(
                     return Err(PiskvorkError::Error("illegal move".to_string()));
                 }
 
-                game_state.play_mut(pos);
+                let _: () = game_state.play_mut(pos);
             }
 
-            let state = Box::new((&game_state).into());
+            let state = Box::new(game_state);
 
             match command {
                 "BOARD" => PiskvorkCommand::Board(state),
@@ -230,7 +235,7 @@ fn parse_command<const R: RuleKind>(
 
 fn execute_command<const R: RuleKind>(
     session: &mut Session<R>,
-    command: PiskvorkCommand,
+    command: PiskvorkCommand<R>,
 ) -> Result<Option<PiskvorkResponse>, GameError> {
     let response = match command {
         PiskvorkCommand::Start => {
@@ -249,11 +254,11 @@ fn execute_command<const R: RuleKind>(
             PiskvorkResponse::Message(format!("tt-size={} KiB", size.kib()))
         }
         PiskvorkCommand::Board(state) => {
-            session.command(Command::Init(state))?;
+            session.load(*state);
             generate_and_play(session)?
         }
         PiskvorkCommand::YxBoard(state) => {
-            session.command(Command::Init(state))?;
+            session.load(*state);
             return Ok(None);
         }
         PiskvorkCommand::Turn(pos) => {

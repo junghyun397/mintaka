@@ -13,6 +13,7 @@ pub mod slice_pattern;
 pub mod board_iter;
 pub mod bitfield;
 pub mod history;
+pub mod game_state;
 pub mod win_rate;
 pub mod board_utils;
 pub mod pattern_index;

@@ -1,17 +1,19 @@
 use crate::batch_counter::BatchCounter;
 use crate::config::{Config, SearchObjective};
 use crate::eval::Evaluator;
-use crate::game_state::{GameState, RecoveryState};
 use crate::memo::history_table::HistoryTable;
 use crate::memo::lmr_table::LmrTable;
 use crate::memo::transposition_table::TTView;
+use crate::movegen::move_generator;
 use crate::principal_variation::PrincipalVariation;
 use crate::search::SearchResult;
 use crate::thread_type::ThreadType;
 use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
-use rusty_renju::board::{Board, PatternSnapshot};
+use rusty_renju::bitfield::Bitfield;
+use rusty_renju::board::{Board, DeltaCache, PatternSnapshot};
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
@@ -98,9 +100,10 @@ impl SearchFrame {
 
 #[derive(Clone)]
 pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
-    pub thread_type: TH,
-    pub search_objective: SearchObjective,
     pub tid: u32,
+    pub thread_type: TH,
+
+    pub search_objective: SearchObjective,
     pub config: Config,
 
     pub evaluator: Evaluator<R>,
@@ -109,12 +112,14 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     pub lmr_table: &'a LmrTable,
     pub ht: Box<HistoryTable>,
     pub ss: Box<[SearchFrame; depth::MAX_PLY_SLOTS]>,
-    recovery_states: Box<[RecoveryState; depth::MAX_PLY_SLOTS]>,
-    pub pattern_snapshots: Box<[PatternSnapshot; depth::MAX_PLY_SLOTS]>,
-    snapshot_valid: bool,
     pub killers: Box<[[MaybePos; KILLER_MOVE_SLOTS]; depth::MAX_PLY_SLOTS]>,
     #[cfg(feature = "enable-pmu")]
     pub pmu: Box<[Pmu; depth::MAX_PLY_SLOTS]>,
+
+    movegen_fields: Box<[Bitfield; depth::MAX_PLY_SLOTS]>,
+    delta_caches: Box<[DeltaCache; depth::MAX_PLY_SLOTS]>,
+    pub pattern_snapshots: Box<[PatternSnapshot; depth::MAX_PLY_SLOTS]>,
+    snapshot_valid: bool,
 
     pub root_moves: Vec<RootMove>,
     pub root_indexes: [u8; pos::BOARD_SIZE],
@@ -124,50 +129,65 @@ pub struct ThreadData<'a, const R: RuleKind, TH: ThreadType> {
     aborted: &'a AtomicBool,
 
     pub selective_depth: Depth,
-
     pub ply: usize,
 }
 
 impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         thread_type: TH,
         tid: u32,
         search_objective: SearchObjective,
         config: Config,
-        _board: &Board<R>,
+        board: &Board<R>,
         tt: TTView<'a>,
         lmr_table: &'a LmrTable,
         ht: impl Into<Box<HistoryTable>>,
         aborted: &'a AtomicBool,
         global_counter_in_1k: &'a AtomicU32,
     ) -> Self {
+        let mut movegen_fields = Box::new([Bitfield::ZERO_FILLED; depth::MAX_PLY_SLOTS]);
+        movegen_fields[0] = move_generator::build_movegen_field(&board.hot_field);
+
         Self {
-            thread_type,
-            search_objective,
             tid,
+            thread_type,
+
+            search_objective,
             config,
-            tt,
-            lmr_table,
+
             #[cfg(feature = "neural-eval")]
-            evaluator: Evaluator::new(),
+            evaluator: Evaluator::default(),
             #[cfg(not(feature = "neural-eval"))]
-            evaluator: Evaluator::new(_board),
+            evaluator: Evaluator::new(board),
+
+            tt,
             ht: ht.into(),
+            lmr_table,
             ss: Box::new([SearchFrame::EMPTY; depth::MAX_PLY_SLOTS]),
-            pattern_snapshots: Box::new([PatternSnapshot::EMPTY; depth::MAX_PLY_SLOTS]),
-            snapshot_valid: false,
-            recovery_states: Box::new([RecoveryState::EMPTY; depth::MAX_PLY_SLOTS]),
             killers: Box::new([[MaybePos::NONE; 2]; depth::MAX_PLY_SLOTS]),
             #[cfg(feature = "enable-pmu")]
             pmu: Box::new([Pmu::EMPTY; depth::MAX_PLY_SLOTS]),
+
+            movegen_fields,
+            delta_caches: Box::new([DeltaCache::EMPTY; depth::MAX_PLY_SLOTS]),
+            pattern_snapshots: Box::new([PatternSnapshot::EMPTY; depth::MAX_PLY_SLOTS]),
+            snapshot_valid: false,
+
             root_moves: Vec::with_capacity(pos::BOARD_SIZE),
             root_indexes: [u8::MAX; pos::BOARD_SIZE],
             singular_root: false,
+
             batch_counter: BatchCounter::new(global_counter_in_1k),
             aborted,
+
             selective_depth: Depth::ZERO,
             ply: 0,
         }
+    }
+
+    pub fn movegen_field(&self) -> Bitfield {
+        self.movegen_fields[self.ply]
     }
 
     pub fn clear_root_moves(&mut self) {
@@ -224,13 +244,15 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
             state.board.record_pattern_snapshot(&mut self.pattern_snapshots[self.ply]);
         }
 
-        let recovery_slot = &mut self.recovery_states[self.ply];
-        state.play_into(pos, recovery_slot);
+        self.movegen_fields[self.ply + 1] = self.movegen_field() | move_generator::movegen_mask(pos);
+
+        let cache = &mut self.delta_caches[self.ply];
+        *cache = state.play_mut(pos);
 
         #[cfg(feature = "neural-eval")]
-        self.evaluator.play(pos, &recovery_slot.delta_cache.artifact);
+        self.evaluator.play(pos, &cache.artifact);
         #[cfg(not(feature = "neural-eval"))]
-        self.evaluator.play(&state.board, &recovery_slot.delta_cache.artifact, pos);
+        self.evaluator.play(&state.board, &cache.artifact, pos);
 
         self.ply += 1;
         self.snapshot_valid = false;
@@ -240,12 +262,14 @@ impl<'a, const R: RuleKind, TH: ThreadType> ThreadData<'a, R, TH> {
     #[inline]
     pub fn undo(&mut self, state: &mut GameState<R>, _pos: Pos) {
         self.ply -= 1;
-        state.undo_from(&self.recovery_states[self.ply], &self.pattern_snapshots[self.ply]);
+
+        let cache = &self.delta_caches[self.ply];
+        state.restore_mut(cache, &self.pattern_snapshots[self.ply]);
 
         self.snapshot_valid = true;
 
         #[cfg(feature = "neural-eval")]
-        self.evaluator.undo(_pos, &self.recovery_states[self.ply].delta_cache.artifact);
+        self.evaluator.undo(_pos, &cache.artifact);
         #[cfg(not(feature = "neural-eval"))]
         self.evaluator.undo();
     }

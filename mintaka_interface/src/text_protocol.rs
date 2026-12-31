@@ -1,6 +1,5 @@
 use mintaka::config::SearchObjective;
 use mintaka::game_agent::{ComputingResource, GameError};
-use mintaka::game_state::{GameState, GameStateData};
 use mintaka::protocol::command::Command;
 use mintaka::protocol::response::Response;
 use mintaka::protocol::time::{TimeUnit, TimeValue};
@@ -8,6 +7,7 @@ use mintaka::protocol::results::BestMove;
 use mintaka_interface::session::{ConfigCommand, Session};
 use mintaka_interface::params::Params;
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::history::History;
 use rusty_renju::notation::color::{Color, UnknownColorError};
 use rusty_renju::notation::pos::{MaybePos, Pos, PosError};
@@ -18,9 +18,9 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-enum TextCommand {
+enum TextCommand<const R: RuleKind> {
     Config(ConfigCommand),
-    Load(Box<GameStateData>),
+    Load(Box<GameState<R>>),
     Clear,
     Board,
     History,
@@ -54,7 +54,7 @@ pub fn text_protocol<const R: RuleKind>() -> Result<(), GameError> {
 
 fn spawn_command_listener<const R: RuleKind>(
     aborted: Arc<AtomicBool>,
-    sender: mpsc::Sender<TextCommand>,
+    sender: mpsc::Sender<TextCommand<R>>,
 ) {
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -72,7 +72,7 @@ fn spawn_command_listener<const R: RuleKind>(
     });
 }
 
-fn parse_command<const R: RuleKind>(line: &str) -> Result<TextCommand, String> {
+fn parse_command<const R: RuleKind>(line: &str) -> Result<TextCommand<R>, String> {
     let mut args = line.split_whitespace();
     let command = args.next().ok_or("command not provided")?;
 
@@ -128,25 +128,24 @@ fn parse_command<const R: RuleKind>(line: &str) -> Result<TextCommand, String> {
                 _ => return Err("unknown time type.".to_string()),
             }
         }
-        "load" => match args.next().ok_or("data type not provided.")? {
-            "board" => {
-                let board: Board<R> = line.parse()?;
+        "load" => {
+            let state = match args.next().ok_or("data type not provided.")? {
+                "board" => {
+                    let source = line.split_once("board").unwrap().1.replace("\\n", "\n");
+                    let board = source.parse::<Board<R>>()?;
 
-                TextCommand::Load(Box::new(
-                    GameStateData { board_data: (&board).into(), history: board.build_history() }
-                ))
-            }
-            "history" => {
-                let history: History = args.next().ok_or("history not provided.")?.parse()?;
+                    GameState::try_from(board).map_err(|error| error.to_string())?
+                }
+                "history" => {
+                    let history = args.next().ok_or("history not provided.")?.parse::<History>()?;
 
-                let board: Board<R> = (&history).into();
+                    GameState::from(history)
+                }
+                _ => return Err("unknown data type.".to_string()),
+            };
 
-                TextCommand::Load(Box::new(
-                    GameStateData { board_data: (&board).into(), history }
-                ))
-            }
-            _ => return Err("unknown data type.".to_string()),
-        },
+            TextCommand::Load(Box::new(state))
+        }
         "clear" => TextCommand::Clear,
         "board" => TextCommand::Board,
         "history" => TextCommand::History,
@@ -185,7 +184,7 @@ fn parse_command<const R: RuleKind>(line: &str) -> Result<TextCommand, String> {
 
 fn execute_command<const R: RuleKind>(
     session: &mut Session<R>,
-    command: TextCommand,
+    command: TextCommand<R>,
 ) -> Result<TextProtocolResponse, GameError> {
     let response = match command {
         TextCommand::Config(config) => {
@@ -194,7 +193,7 @@ fn execute_command<const R: RuleKind>(
             TextProtocolResponse::Ack
         }
         TextCommand::Load(state) => {
-            session.command(Command::Init(state))?;
+            session.load(*state);
 
             TextProtocolResponse::Ack
         }

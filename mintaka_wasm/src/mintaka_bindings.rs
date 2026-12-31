@@ -1,4 +1,3 @@
-use rusty_renju::utils::empty::Empty;
 use crate::{to_js_err, to_js_value, try_from_js_value, WebClock};
 use mintaka::protocol::response::ResponseSender;
 use std::cell::RefCell;
@@ -44,14 +43,14 @@ pub struct GameAgent {
 #[wasm_bindgen]
 impl GameAgent {
     #[wasm_bindgen(constructor)]
-    pub fn new(config: Config, state: GameState) -> Self {
+    pub fn new(config: Config, state: GameState) -> Result<Self, JsError> {
         let config: mintaka::config::Config = try_from_js_value(config).unwrap_or_default();
-        let state: mintaka::game_state::GameState<{ RuleKind::Renju }> = try_from_js_value(state).unwrap_or_else(|_| mintaka::game_state::GameState::empty());
+        let state = try_from_js_value(state)?;
 
-        Self {
+        Ok(Self {
             config,
             inner: Arc::new(RefCell::new(mintaka::game_agent::GameAgent::from_state(config, state))),
-        }
+        })
     }
 
     pub fn config(&mut self, config: Config) {

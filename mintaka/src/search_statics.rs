@@ -1,7 +1,7 @@
 use crate::config::Config;
-use crate::game_state::GameState;
 use rusty_renju::bitfield::Bitfield;
 use rusty_renju::board::Board;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::direction::Direction;
 use rusty_renju::notation::pos::{MaybePos, Pos};

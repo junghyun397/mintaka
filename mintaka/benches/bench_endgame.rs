@@ -5,7 +5,6 @@ extern crate test;
 mod bench_endgame {
     use indoc::indoc;
     use mintaka::config::{Config, SearchObjective};
-    use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
     use mintaka::memo::lmr_table::LmrTable;
     use mintaka::memo::transposition_table::TranspositionTable;
@@ -14,6 +13,7 @@ mod bench_endgame {
     use mintaka::thread_type::WorkerThread;
     use rusty_renju::board;
     use rusty_renju::board::Board;
+    use rusty_renju::game_state::GameState;
     use rusty_renju::notation::rule::RuleKind;
     use rusty_renju::utils::byte_size::ByteSize;
     use rusty_renju::utils::empty::Empty;
@@ -22,7 +22,7 @@ mod bench_endgame {
     use test::Bencher;
 
     fn bench_vcf(b: &mut Bencher, board: Board<{ RuleKind::Renju }>, expect_vcf: bool) {
-        let mut state = GameState::from(board);
+        let mut state = GameState::try_from(board).unwrap();
         let tt = TranspositionTable::new_with_size(ByteSize::from_kib(8));
         let global_counter_in_1k = AtomicU32::new(0);
         let aborted = AtomicBool::new(false);

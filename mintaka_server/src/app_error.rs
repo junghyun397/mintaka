@@ -32,11 +32,13 @@ pub enum AppError {
 
 fn game_error_code(error: &GameError) -> &'static str {
     match error {
+        GameError::RuleKindMismatch => "RULE_KIND_MISMATCH",
         GameError::HashMismatch => "HASH_MISMATCH",
         GameError::StoneAlreadyExist => "STONE_ALREADY_EXIST",
         GameError::StoneDoesNotExist => "STONE_DOES_NOT_EXIST",
         GameError::StoneColorMismatch => "STONE_COLOR_MISMATCH",
         GameError::ForbiddenMove => "FORBIDDEN_MOVE",
+        GameError::HistoryFull => "HISTORY_FULL",
         GameError::NoHistoryToUndo => "NO_HISTORY_TO_UNDO",
         GameError::NoTimeManagement => "NO_TIME_MANAGEMENT",
     }

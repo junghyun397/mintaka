@@ -3,14 +3,15 @@ mod test_eval {
     use indoc::indoc;
     use mintaka::eval::Evaluator;
     use mintaka::eval::pattern_ordering;
-    use mintaka::game_state::{GameState, RecoveryState};
+    use mintaka::movegen::move_generator;
     use rusty_renju::board;
+    use rusty_renju::game_state::GameState;
     use rusty_renju::notation::pos;
     use rusty_renju::notation::rule::RuleKind;
 
     fn new_evaluator(_board: &board::Board<{ RuleKind::Renju }>) -> Evaluator<{ RuleKind::Renju }> {
         #[cfg(feature = "neural-eval")]
-        let evaluator = Evaluator::new();
+        let evaluator = Evaluator::default();
         #[cfg(not(feature = "neural-eval"))]
         let evaluator = Evaluator::new(_board);
 
@@ -20,7 +21,8 @@ mod test_eval {
     fn eval_distribution(state: &GameState<{ RuleKind::Renju }>) -> ([f32; pos::BOARD_SIZE], [f32; pos::BOARD_SIZE]) {
         let mut evaluator = new_evaluator(&state.board);
 
-        let movegen_field = state.movegen_window.movegen_field & state.board.legal_field(state.board.player);
+        let movegen_field = move_generator::build_movegen_field(&state.board.hot_field)
+            & state.board.legal_field(state.board.player);
 
         let mut scores = [f32::NAN; pos::BOARD_SIZE];
         let mut ordering_scores = [f32::NAN; pos::BOARD_SIZE];
@@ -29,17 +31,17 @@ mod test_eval {
             ordering_scores[pos.idx_usize()] = pattern_ordering::score(&state.board, pos) as f32;
             let mut state = *state;
 
-            let mut recovery_state = RecoveryState::EMPTY;
-            state.play_into(pos, &mut recovery_state);
+            let artifact: board::MoveArtifact = state.play_mut(pos);
+
             #[cfg(feature = "neural-eval")]
-            evaluator.play(pos, &recovery_state.delta_cache.artifact);
+            evaluator.play(pos, &artifact);
             #[cfg(not(feature = "neural-eval"))]
-            evaluator.play(&state.board, &recovery_state.delta_cache.artifact, pos);
+            evaluator.play(&state.board, &artifact, pos);
 
             let score = -evaluator.evaluate(&state.board);
 
             #[cfg(feature = "neural-eval")]
-            evaluator.undo(pos, &recovery_state.delta_cache.artifact);
+            evaluator.undo(pos, &artifact);
             #[cfg(not(feature = "neural-eval"))]
             evaluator.undo();
 
@@ -70,7 +72,7 @@ mod test_eval {
          1 . . . . . . . . . . . . . . . 1
            A B C D E F G H I J K L M N O"});
 
-        let state: GameState<{ RuleKind::Renju }> = board.into();
+        let state: GameState<{ RuleKind::Renju }> = board.try_into().unwrap();
 
         let (scores, ordering_scores) = eval_distribution(&state);
 

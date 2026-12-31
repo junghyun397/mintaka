@@ -1,5 +1,4 @@
 use crate::config::{Config, SearchObjective};
-use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
 use crate::memo::lmr_table::LmrTable;
 use crate::memo::transposition_table::{TTImportError, TranspositionTable};
@@ -12,6 +11,8 @@ use crate::thread_data::ThreadData;
 use crate::thread_type::{MainThread, WorkerThread};
 use crate::time_manager::TimeManager;
 use crate::utils::monotonic_clock::MonotonicClock;
+use rusty_renju::board_io::BoardDeserializeError;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::empty::Empty;
@@ -47,23 +48,36 @@ where F: FnOnce() + Send + 'scope {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GameError {
+    RuleKindMismatch,
     HashMismatch,
     StoneAlreadyExist,
     StoneDoesNotExist,
     StoneColorMismatch,
     ForbiddenMove,
+    HistoryFull,
     NoHistoryToUndo,
     NoTimeManagement,
+}
+
+impl From<BoardDeserializeError> for GameError {
+    fn from(error: BoardDeserializeError) -> Self {
+        match error {
+            BoardDeserializeError::RuleKindMismatch => Self::RuleKindMismatch,
+            BoardDeserializeError::HashMismatch => Self::HashMismatch,
+        }
+    }
 }
 
 impl Display for GameError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            GameError::RuleKindMismatch => write!(f, "rule kind mismatch"),
             GameError::HashMismatch => write!(f, "hash mismatch"),
             GameError::StoneAlreadyExist => write!(f, "stone already exist"),
             GameError::StoneDoesNotExist => write!(f, "stone does not exist"),
             GameError::StoneColorMismatch => write!(f, "stone color mismatch"),
             GameError::ForbiddenMove => write!(f, "forbidden move"),
+            GameError::HistoryFull => write!(f, "history is full"),
             GameError::NoHistoryToUndo => write!(f, "no history to undo"),
             GameError::NoTimeManagement => write!(f, "no time management"),
         }
@@ -103,7 +117,7 @@ impl<const R: RuleKind> GameAgent<R> {
         &self.state
     }
 
-    fn reinit_from_state(&mut self, state: GameState<R>) {
+    pub fn reinit_from_state(&mut self, state: GameState<R>) {
         self.state = state;
 
         self.tt.clear();
@@ -117,6 +131,10 @@ impl<const R: RuleKind> GameAgent<R> {
                     return Err(GameError::HashMismatch);
                 }
                 
+                if self.state.history.is_full() {
+                    return Err(GameError::HistoryFull);
+                }
+
                 if let Some(pos) = pos.ok() {
                     if !self.state.board.is_pos_empty(pos) {
                         return Err(GameError::StoneAlreadyExist);
@@ -126,7 +144,7 @@ impl<const R: RuleKind> GameAgent<R> {
                         return Err(GameError::ForbiddenMove);
                     }
 
-                    self.state.play_mut(pos);
+                    let _: () = self.state.play_mut(pos);
 
                     if let Some(winner) = self.state.board.find_winner(pos) {
                         return Ok(CommandResult::finished(self.state.board.hash_key, GameResult::Win(winner)));
@@ -150,7 +168,7 @@ impl<const R: RuleKind> GameAgent<R> {
                     return Err(GameError::NoHistoryToUndo);
                 }
 
-                self.state.undo_rebuild_mut();
+                let _: () = self.state.undo_mut();
             },
             Command::Set { hash, pos, color } => {
                 if hash != self.state.board.hash_key {
@@ -161,14 +179,12 @@ impl<const R: RuleKind> GameAgent<R> {
                     return Err(GameError::StoneAlreadyExist);
                 }
 
-                self.state.movegen_window.imprint_window(0, pos);
-
                 if self.state.board.player == color {
-                    self.state.board.set_mut::<()>(pos);
+                    let _: () = self.state.board.set_mut(pos);
                     self.state.board.switch_player_mut();
                 } else {
                     self.state.board.switch_player_mut();
-                    self.state.board.set_mut::<()>(pos);
+                    let _: () = self.state.board.set_mut(pos);
                 }
             },
             Command::Unset { hash, pos, color } => {
@@ -180,9 +196,9 @@ impl<const R: RuleKind> GameAgent<R> {
                     Some(stone_color) if stone_color == color => {
                         if self.state.board.player == color {
                             self.state.board.switch_player_mut();
-                            self.state.board.unset_mut::<()>(pos);
+                            let _: () = self.state.board.unset_mut(pos);
                         } else {
-                            self.state.board.unset_mut::<()>(pos);
+                            let _: () = self.state.board.unset_mut(pos);
                             self.state.board.switch_player_mut();
                         }
                     },
@@ -194,10 +210,10 @@ impl<const R: RuleKind> GameAgent<R> {
                 self.reinit_from_state(GameState::empty());
             },
             Command::Init(state) => {
-                self.reinit_from_state((*state).into());
+                self.reinit_from_state((*state).try_into()?);
             },
             Command::Sync(state) => {
-                self.state = (*state).into();
+                self.state = (*state).try_into()?;
             }
             Command::RebuildTT(size)  => {
                 self.tt.resize(size);

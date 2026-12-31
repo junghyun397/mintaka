@@ -23,6 +23,8 @@ export type ByteSize = LongInt;
 
 export type Depth = number;
 
+export type EndgameSearchKind = string;
+
 export type ForbiddenKind = string;
 
 export type MaybePos = Pos | undefined;
@@ -39,8 +41,6 @@ export type GameState = GameStateData;
 export type PrincipalVariation = MaybePos[];
 
 export type Score = number;
-
-export type ThreatSearchKind = string;
 
 export type TimeUnit = string;
 

@@ -1,9 +1,9 @@
-use crate::game_state::GameState;
 use crate::movegen::move_generator;
 use crate::movegen::move_list::{MainMoveEntry, MainMoveList, MoveList};
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
 use rusty_renju::bitfield::Bitfield;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos::MaybePos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::empty::Empty;
@@ -61,7 +61,7 @@ impl<const R: RuleKind> MovePicker<R> {
                 }
                 MoveStage::Generate => {
                     let field = self.threat_responses.unwrap_or_else(|| {
-                        state.movegen_window.movegen_field & state.board.legal_field(state.board.player)
+                        td.movegen_field() & state.board.legal_field(state.board.player)
                     });
 
                     move_generator::generate_moves(&mut self.moves_buffer, td, state, field, self.use_policy);

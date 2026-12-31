@@ -322,7 +322,7 @@ pub extern "C" fn rusty_renju_board_set_mut(
 
     dispatch_any_board!(board, board => {
         if let Some(pos) = maybe_pos.ok() {
-            board.set_mut::<()>(pos);
+            let _: () = board.set_mut(pos);
         } else {
             board.pass_mut();
         }
@@ -361,7 +361,7 @@ pub extern "C" fn rusty_renju_board_unset_mut(
 
     dispatch_any_board!(board, board => {
         if let Some(pos) = maybe_pos.ok() {
-            board.unset_mut::<()>(pos);
+            let _: () = board.unset_mut(pos);
         } else {
             board.pass_mut();
         }

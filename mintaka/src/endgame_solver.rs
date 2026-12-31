@@ -1,5 +1,4 @@
 use crate::config::{Config, SearchObjective};
-use crate::game_state::GameState;
 use crate::memo::history_table::HistoryTable;
 use crate::memo::lmr_table::LmrTable;
 use crate::memo::transposition_table::TranspositionTable;
@@ -13,6 +12,7 @@ use crate::thread_data::ThreadData;
 use crate::thread_type::MainThread;
 use crate::time_manager::TimeManager;
 use crate::utils::depth::Depth;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos::Pos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;

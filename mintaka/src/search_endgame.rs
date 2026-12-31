@@ -1,4 +1,3 @@
-use crate::game_state::GameState;
 use crate::memo::transposition_table;
 use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
 use crate::movegen::move_generator;
@@ -11,6 +10,7 @@ use crate::utils::depth;
 use crate::utils::depth::Depth;
 use crate::utils::score_kind::ScoreKind;
 use rusty_renju::bitfield::Bitfield;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::color::Color;
 use rusty_renju::notation::pos;
 use rusty_renju::notation::pos::{MaybePos, Pos};
@@ -181,6 +181,7 @@ pub fn endgame_proof<const R: RuleKind, const T: EndgameSearchKind>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     td: &mut ThreadData<R, TH>,
     context: &EndgameContext,
@@ -332,7 +333,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     let mut best_score = best_proof.score();
 
     'search: {
-        if ply >= depth::MAX_PLY {
+        if ply >= depth::MAX_PLY || state.history.is_full() {
             best_proof = Pf::stand_pat(if forced_move.is_some() { Score::DRAW } else { static_eval });
             best_score = best_proof.score();
             break 'search;
@@ -455,7 +456,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                     break 'candidate Pf::stand_pat(-td.evaluator.evaluate(&state.board));
                 };
 
-                if ply + 2 > depth::MAX_PLY {
+                if ply + 2 > depth::MAX_PLY || state.history.is_full() {
                     break 'candidate Pf::stand_pat(Score::DRAW);
                 }
 

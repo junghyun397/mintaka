@@ -1,7 +1,6 @@
 #[cfg(test)]
 mod test_movegen {
     use mintaka::config::{Config, SearchObjective};
-    use mintaka::game_state::GameState;
     use mintaka::memo::history_table::HistoryTable;
     use mintaka::memo::lmr_table::LmrTable;
     use mintaka::memo::transposition_table::TranspositionTable;
@@ -9,6 +8,7 @@ mod test_movegen {
     use mintaka::movegen::move_picker::MovePicker;
     use mintaka::thread_data::ThreadData;
     use mintaka::thread_type::WorkerThread;
+    use rusty_renju::game_state::GameState;
     use rusty_renju::history::History;
     use rusty_renju::notation::pos;
     use rusty_renju::notation::pos::MaybePos;

@@ -1,11 +1,11 @@
 use mintaka::config::{Config, SearchObjective};
 use mintaka::game_agent::{GameAgent, GameError};
-use mintaka::game_state::GameState;
 use mintaka::protocol::command::Command;
 use mintaka::protocol::response::{CallBackResponseSender, Response};
 use mintaka::protocol::results::{BestMove, CommandResult};
 use mintaka::protocol::time::{TimeUnit, TimeValue};
 use mintaka::protocol::timer::Timer;
+use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos::MaybePos;
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::byte_size::ByteSize;
@@ -48,6 +48,10 @@ impl<const R: RuleKind> Session<R> {
 
     pub fn state(&self) -> &GameState<R> {
         self.agent.state()
+    }
+
+    pub fn load(&mut self, state: GameState<R>) {
+        self.agent.reinit_from_state(state);
     }
 
     pub fn timer(&self) -> Timer {
