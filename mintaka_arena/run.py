@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+import re
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -10,6 +11,14 @@ from rusty_renju_c import RuleKind, log
 from . import arena, binary_manager
 from .engine import Protocol, TimeUnit
 from .worker_manager import WorkerManager, WorkerSettings
+
+
+def log_pattern(value: str) -> str:
+    try:
+        re.compile(value)
+    except re.error as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return value
 
 
 def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
@@ -31,6 +40,9 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
                             metavar=("TOTAL", "INCREMENT", "TURN"), help="in ms or kilo nodes")
         parser.add_argument(f"--{player}-init-commands", action="extend", nargs="+", default=[],
                             metavar="COMMAND", help="commands sent after engine setup, one quoted argument per command")
+        parser.add_argument(f"--{player}-log-regex", type=log_pattern, metavar="REGEX",
+                            help="search Piskvork log lines using integer groups score, depth, seldepth, nodes, "\
+                                 "knodes or mnodes (capture digits without unit suffixes)")
 
     parser.add_argument("--openings-file", type=Path, help="CSV with opening sequences in the first column")
     parser.add_argument("--max-openings", type=int, help="total pair limit including replayed pairs (default: all openings)")
@@ -117,12 +129,14 @@ class Run:
                     params=args.base_params,
                     time=tuple(args.base_time),
                     init_commands=tuple(args.base_init_commands),
+                    log_regex=args.base_log_regex,
                 ),
                 target=arena.PlayerSettings(
                     protocol=Protocol(args.target_protocol),
                     params=args.target_params,
                     time=tuple(args.target_time),
                     init_commands=tuple(args.target_init_commands),
+                    log_regex=args.target_log_regex,
                 ),
             )
             with args.openings_file.open(encoding="utf-8", newline="") as stream:

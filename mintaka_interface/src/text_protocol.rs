@@ -325,8 +325,8 @@ fn print_response(response: Response) {
 
 fn format_best_move(best: &BestMove) -> String {
     format!(
-        "pos={}, score={}, depth={}, knodes={}, elapsed={:?}",
-        best.best_move, best.score, best.selective_depth, best.total_nodes.in_1k, best.time_elapsed,
+        "pos={}, score={}, depth={}, seldepth={}, knodes={}, elapsed={:?}",
+        best.best_move, best.score, best.depth, best.selective_depth, best.total_nodes.in_1k, best.time_elapsed,
     )
 }
 

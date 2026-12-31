@@ -37,6 +37,7 @@ class PlayerSettings:
     params: str
     time: tuple[int, int, int]
     init_commands: tuple[str, ...] = ()
+    log_regex: str | None = None
 
     @classmethod
     def from_json(cls, data) -> PlayerSettings:
@@ -45,10 +46,18 @@ class PlayerSettings:
             params=data["params"],
             time=tuple(data["time"]),
             init_commands=tuple(data.get("init_commands", ())),
+            log_regex=data["log_regex"],
         )
 
     def engine(self, path: str, unit: TimeUnit) -> EngineConfig:
-        return EngineConfig(path, self.params, self.protocol, TimeManager(unit, *self.time), self.init_commands)
+        return EngineConfig(
+            path=path,
+            params=self.params,
+            protocol=self.protocol,
+            resource=TimeManager(unit, *self.time),
+            init_commands=self.init_commands,
+            log_regex=re.compile(self.log_regex) if self.log_regex else None,
+        )
 
 
 @dataclass
@@ -120,6 +129,9 @@ class GameSnapshot:
     total_duration: timedelta
     turn_duration: list[timedelta]
     turn_knodes: list[int | None]
+    turn_scores: list[int | None]
+    turn_depths: list[int | None]
+    turn_seldepths: list[int | None]
     timeover: bool
     history: str
 
@@ -131,6 +143,9 @@ class GameSnapshot:
             "total_duration": self.total_duration // MICROSECOND,
             "turn_duration": [duration // MICROSECOND for duration in self.turn_duration],
             "turn_knodes": self.turn_knodes,
+            "turn_scores": self.turn_scores,
+            "turn_depths": self.turn_depths,
+            "turn_seldepths": self.turn_seldepths,
             "timeover": self.timeover,
             "history": self.history,
         }
@@ -146,6 +161,9 @@ class GameSnapshot:
             total_duration=timedelta(microseconds=data["total_duration"]),
             turn_duration=[timedelta(microseconds=duration) for duration in data["turn_duration"]],
             turn_knodes=data["turn_knodes"],
+            turn_scores=data["turn_scores"],
+            turn_depths=data["turn_depths"],
+            turn_seldepths=data["turn_seldepths"],
             timeover=data.get("timeover", False),
             history=data["history"],
         )
@@ -260,6 +278,9 @@ def play_game(config: GameConfig, opening: Opening, opener: Player) -> GameSnaps
     game_timer = time.perf_counter_ns()
     turn_duration = []
     turn_knodes: list[int | None] = []
+    turn_scores: list[int | None] = []
+    turn_depths: list[int | None] = []
+    turn_seldepths: list[int | None] = []
     winner = None
     termination: TerminationRecord = (Termination.DRAW_AT,)
 
@@ -276,7 +297,8 @@ def play_game(config: GameConfig, opening: Opening, opener: Player) -> GameSnaps
             for ply in range(len(moves) + 1, draw_in + 1):
                 player = players[board.player_color]
                 engine = engines[player]
-                pos, duration, knodes = engine.gen()
+                result, duration = engine.gen()
+                pos = result.pos
                 if pos is None:
                     raise EngineError(engine, "no move returned")
 
@@ -291,7 +313,10 @@ def play_game(config: GameConfig, opening: Opening, opener: Player) -> GameSnaps
                 board = board.set(pos)
                 history += str(pos)
                 turn_duration.append(duration)
-                turn_knodes.append(knodes)
+                turn_knodes.append(result.knodes)
+                turn_scores.append(result.score)
+                turn_depths.append(result.depth)
+                turn_seldepths.append(result.seldepth)
 
                 if outcome := board_termination(board, ply, draw_in):
                     color, termination = outcome
@@ -320,6 +345,9 @@ def play_game(config: GameConfig, opening: Opening, opener: Player) -> GameSnaps
         total_duration=elapsed_since(game_timer),
         turn_duration=turn_duration,
         turn_knodes=turn_knodes,
+        turn_scores=turn_scores,
+        turn_depths=turn_depths,
+        turn_seldepths=turn_seldepths,
         timeover=any(engine.timeover for engine in engines.values()),
         history=history,
     )

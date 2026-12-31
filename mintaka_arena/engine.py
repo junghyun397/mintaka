@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shlex
 import subprocess
 import sys
@@ -23,6 +24,7 @@ MICROSECOND = timedelta(microseconds=1)
 MILLISECOND = timedelta(milliseconds=1)
 PISKVORK_RULES = {RuleKind.FREESTYLE: 0, RuleKind.GOMOKU: 1, RuleKind.RENJU: 4}
 PISKVORK_UNLIMITED = 2_147_483_647
+PISKVORK_MOVE = re.compile(r"[+-]?\d+\s*,\s*[+-]?\d+")
 
 
 def elapsed_since(start_ns: int) -> timedelta:
@@ -58,6 +60,7 @@ class EngineConfig:
     protocol: Protocol
     resource: TimeManager
     init_commands: tuple[str, ...] = ()
+    log_regex: re.Pattern[str] | None = None
 
     @contextmanager
     def spawn(self, opening: Opening, draw_in: int) -> Iterator[Engine]:
@@ -75,6 +78,15 @@ class EngineError(Exception):
     def __init__(self, engine: Engine, message: str):
         super().__init__(message)
         self.engine = engine
+
+
+@dataclass
+class SearchResult:
+    pos: Pos | None
+    knodes: int | None = None
+    score: int | None = None
+    depth: int | None = None
+    seldepth: int | None = None
 
 
 class Engine(ABC):
@@ -123,12 +135,12 @@ class Engine(ABC):
     def play(self, pos: Pos, own: bool) -> None: ...
 
     @abstractmethod
-    def _search(self) -> tuple[Pos | None, int | None]: ...
+    def _search(self) -> SearchResult: ...
 
-    def gen(self) -> tuple[Pos | None, timedelta, int | None]:
+    def gen(self) -> tuple[SearchResult, timedelta]:
         started = time.perf_counter_ns()
         try:
-            pos, knodes = self._search()
+            result = self._search()
         finally:
             duration = elapsed_since(started)
             if self.resource.time_unit == TimeUnit.CLOCK:
@@ -138,12 +150,12 @@ class Engine(ABC):
                     self.timeover = True
 
         if self.resource.total:
-            used = duration // MICROSECOND if self.resource.time_unit == TimeUnit.CLOCK else knodes
+            used = duration // MICROSECOND if self.resource.time_unit == TimeUnit.CLOCK else result.knodes
             if used is not None:
                 self.remaining = max(0, self.remaining - used)
             self.remaining += self.resource.increment * self.resource.scale
 
-        return pos, duration, knodes
+        return result, duration
 
 
 class MintakaEngine(Engine):
@@ -189,20 +201,22 @@ class MintakaEngine(Engine):
 
         raise EngineError(self, f"command: {command}, invalid response: {response!r}")
 
-    def _search(self) -> tuple[Pos | None, int]:
+    def _search(self) -> SearchResult:
         response = self._command("gen")
         if response is None:
             raise EngineError(self, "engine gen failed")
 
         try:
             result = dict(field.strip().split("=", 1) for field in response.split(","))
-            move = result["pos"]
-            pos = None if move == "none" else Pos.from_string(move)
-            knodes = int(result["knodes"])
+            return SearchResult(
+                pos=None if result["pos"] == "none" else Pos.from_string(result["pos"]),
+                knodes=int(result["knodes"]),
+                score=int(result["score"]),
+                depth=int(result["depth"]),
+                seldepth=int(result["seldepth"]),
+            )
         except (KeyError, ValueError, IndexError) as error:
             raise EngineError(self, f"invalid search result: {response}") from error
-
-        return pos, knodes
 
     def play(self, pos: Pos, own: bool) -> None:
         self._command(f"play {pos}")
@@ -217,20 +231,47 @@ class PiskvorkEngine(Engine):
         self.rule = opening.rule
         self.opening = opening.moves()
         self.last_move: Pos | None = None
+        self.log_regex = config.log_regex
         super().__init__(config)
 
-    def _response(self) -> str:
+    def _response(self, stats: dict[str, int | None] | None = None) -> str:
         while True:
             line = self._read().strip()
             if not line:
                 continue
 
             command = line.split(maxsplit=1)[0].upper()
-            if command in ("MESSAGE", "DEBUG"):
-                continue
             if command in ("ERROR", "UNKNOWN"):
                 raise EngineError(self, line)
-            return line
+            if self.log_regex is None:
+                if command in ("MESSAGE", "DEBUG"):
+                    continue
+                return line
+            if command == "OK" or PISKVORK_MOVE.fullmatch(line):
+                return line
+            if stats is None:
+                continue
+            if match := self.log_regex.search(line):
+                self._update_stats(stats, match)
+
+    @staticmethod
+    def _update_stats(stats: dict[str, int | None], match: re.Match[str]) -> None:
+        for field, value in match.groupdict().items():
+            if value is None:
+                continue
+            key = "knodes" if field in ("nodes", "mnodes") else field
+            if key not in ("knodes", "score", "depth", "seldepth"):
+                continue
+
+            try:
+                number = int(value)
+                if field == "nodes":
+                    number //= 1000
+                elif field == "mnodes":
+                    number *= 1000
+                stats[key] = number
+            except ValueError:
+                stats[key] = None
 
     def start(self) -> None:
         self._send(f"START {BOARD_WIDTH}")
@@ -263,7 +304,7 @@ class PiskvorkEngine(Engine):
         else:
             self.last_move = pos
 
-    def _search(self) -> tuple[Pos, None]:
+    def _search(self) -> SearchResult:
         remaining = self.time_left if self.resource.total else PISKVORK_UNLIMITED
         self._send(f"INFO time_left {remaining}")
 
@@ -280,12 +321,13 @@ class PiskvorkEngine(Engine):
         else:
             self._send("BEGIN")
 
-        response = self._response()
+        stats: dict[str, int | None] = {}
+        response = self._response(stats)
         while self.init_commands and response.upper() == "OK":
-            response = self._response()
+            response = self._response(stats)
 
         try:
             x, y = map(int, response.split(","))
-            return Pos.from_cartesian(y, x), None
+            return SearchResult(Pos.from_cartesian(y, x), **stats)
         except ValueError as error:
             raise EngineError(self, f"invalid search result: {response}") from error
