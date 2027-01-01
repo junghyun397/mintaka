@@ -157,16 +157,28 @@ impl Pattern {
         self.count::<FIVE>()
     }
 
+    pub fn iter_complex_directions<const MASK: u8>(&self) -> impl Iterator<Item=Direction> + '_ {
+        let mut unit = self.apply_mask(repeat!(MASK, x4 u32));
+
+        std::iter::from_fn(move || {
+            let direction = unit.lowest_one()? / 8;
+            unit &= !(0b1111_1111 << (direction * 8));
+            Some(Direction::from(direction as u8))
+        })
+    }
+
+    pub fn iter_directions<const MASK: u8>(&self) -> impl Iterator<Item=Direction> + '_ {
+        let mut unit = self.apply_mask(repeat!(MASK, x4 u32));
+
+        std::iter::from_fn(move || {
+            let direction = unit.lowest_one()? / 8;
+            unit &= unit - 1;
+            Some(Direction::from(direction as u8))
+        })
+    }
+
     pub fn iter_three_directions(&self) -> impl Iterator<Item=Direction> + '_ {
-        DirectionIterator { packed_unit: self.apply_mask(repeat!(OPEN_THREE, x4 u32)) }
-    }
-
-    pub fn iter_closed_four_directions(&self) -> impl Iterator<Item=Direction> + '_ {
-        DirectionIterator { packed_unit: self.apply_mask(repeat!(CLOSED_FOUR_SINGLE, x4 u32)) }
-    }
-
-    pub fn iter_potential_four_directions(&self) -> impl Iterator<Item=Direction> + '_ {
-        DirectionIterator { packed_unit: self.apply_mask(repeat!(POTENTIAL_FOUR, x4 u32)) }
+        self.iter_directions::<OPEN_THREE>()
     }
 
     fn is_forbidden_unchecked(&self) -> bool {
@@ -298,7 +310,7 @@ impl<const R: RuleKind> Patterns<R> {
                 let changed_bitmask = old_slice_pattern.changed_pattern_bitmap(slice_pattern);
 
                 self.record_fives::<C, D>(slice, slice_pattern);
-                self.apply_slice_pattern::<C, D>(
+                self.apply_slice_pattern::<C, D, _>(
                     slice, slice_pattern, slice_pattern.pattern_bitmap(), changed_bitmask, positions,
                 );
 
@@ -328,7 +340,7 @@ impl<const R: RuleKind> Patterns<R> {
         &mut self, slice: &mut Slice, cache: &DeltaCache,
     ) {
         if cache.artifact.directions[C][D] != 0 {
-            self.apply_slice_pattern::<C, D>(
+            self.apply_slice_pattern::<C, D, _>(
                 slice,
                 cache.slices[C][D],
                 cache.bitmaps[C][D],
@@ -339,9 +351,9 @@ impl<const R: RuleKind> Patterns<R> {
     }
 
     #[inline(always)]
-    fn apply_slice_pattern<const C: Color, const D: Direction>(
+    fn apply_slice_pattern<const C: Color, const D: Direction, U: PatternUpdate>(
         &mut self, slice: &mut Slice, slice_pattern: SlicePattern,
-        pattern_bitmap: u16, changed_bitmask: u16, mut update: impl PatternUpdate,
+        pattern_bitmap: u16, changed_bitmask: u16, mut update: U,
     ) {
         slice.pattern_bitmap[C] = pattern_bitmap;
         self.slices[C].set::<D>(slice.idx, slice_pattern);
@@ -357,7 +369,21 @@ impl<const R: RuleKind> Patterns<R> {
             let next = slice_patterns[slice_idx as usize];
             let previous = std::mem::replace(&mut self.field[C][board_idx].0[D], next);
 
-            update.record_position::<R, C>(self, board_idx, previous ^ next);
+            if U::UPDATE {
+                update.record_position(board_idx);
+
+                let changed = previous ^ next;
+                if (changed & !POTENTIAL) == 0 {
+                    continue;
+                }
+
+                let pattern = self.field[C][board_idx];
+                self.indexes[C].update_position(board_idx, changed, pattern);
+
+                if C == Color::Black && R == RuleKind::Renju && pattern.is_forbidden_unchecked() {
+                    self.candidate_forbidden_field.set_idx(board_idx);
+                }
+            }
         }
     }
 
@@ -366,7 +392,7 @@ impl<const R: RuleKind> Patterns<R> {
         &mut self, slice: &mut Slice, positions: &mut Bitfield,
     ) -> u16 {
         let changed = slice.pattern_bitmap[C];
-        self.apply_slice_pattern::<C, D>(slice, SlicePattern::EMPTY, 0, changed, positions);
+        self.apply_slice_pattern::<C, D, _>(slice, SlicePattern::EMPTY, 0, changed, positions);
         changed
     }
 
@@ -395,46 +421,23 @@ pub const fn shade_potential_four(unit: u8) -> u8 {
 }
 
 trait PatternUpdate {
-    #[inline(always)]
-    fn record_position<const R: RuleKind, const C: Color>(
-        &mut self, _: &mut Patterns<R>, _: usize, _: u8,
-    ) {}
+    const UPDATE: bool;
+
+    fn record_position(&mut self, idx: usize);
 }
 
-impl PatternUpdate for () {}
+impl PatternUpdate for () {
+    const UPDATE: bool = false;
+
+    #[inline(always)]
+    fn record_position(&mut self, _: usize) {}
+}
 
 impl PatternUpdate for &mut Bitfield {
+    const UPDATE: bool = true;
+
     #[inline(always)]
-    fn record_position<const R: RuleKind, const C: Color>(
-        &mut self, patterns: &mut Patterns<R>, idx: usize, changed: u8,
-    ) {
+    fn record_position(&mut self, idx: usize) {
         self.set_idx(idx);
-
-        if (changed & !POTENTIAL) == 0 {
-            return
-        }
-
-        let pattern = patterns.field[C][idx];
-
-        patterns.indexes[C].update_position(idx, changed, pattern);
-
-        if C == Color::Black && R == RuleKind::Renju && pattern.is_forbidden_unchecked() {
-            patterns.candidate_forbidden_field.set_idx(idx);
-        }
-    }
-}
-
-struct DirectionIterator {
-    packed_unit: u32
-}
-
-impl Iterator for DirectionIterator {
-    type Item = Direction;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let tails = self.packed_unit.lowest_one()?;
-        self.packed_unit &= self.packed_unit - 1;
-
-        Some(Direction::from(tails as u8 / 8))
     }
 }

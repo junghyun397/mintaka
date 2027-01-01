@@ -74,7 +74,7 @@ pub fn generate_moves<const R: RuleKind>(
 }
 
 pub fn generate_fork_four_responses<const R: RuleKind>(board: &Board<R>, threats: Bitfield) -> Bitfield {
-    let mut blocks = threats | board.patterns.indexes[!board.player].fours();
+    let mut blocks = board.patterns.indexes[!board.player].fours();
 
     for attack in threats.iter_hot_pos() {
         if let Some(responses) = search_statics::find_fork_four_responses(board, attack) {
@@ -95,7 +95,7 @@ pub fn generate_three_four_responses<const R: RuleKind>(board: &Board<R>, three_
         .map(|defense| search_statics::find_four_extensions_from(board, board.player, defense))
         .reduce(|a, b| a | b)?;
 
-    let mut responses = counters | three_fours
+    let mut responses = counters
         | board.patterns.indexes[!board.player].open_threes
         | board.patterns.indexes[!board.player].fours()
         | board.patterns.indexes[board.player].closed_fours;

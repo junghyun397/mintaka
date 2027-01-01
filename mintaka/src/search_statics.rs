@@ -112,9 +112,7 @@ fn find_fork_win<const R: RuleKind, const C: Color>(
 }
 
 pub fn find_forbidden_win<const R: RuleKind>(board: &Board<R>) -> Option<Pos> {
-    let traps = board.patterns.indexes[Color::White].closed_fours & board.patterns.forbidden_field;
-
-    traps.iter_hot_pos().find_map(|forbidden_pos| {
+    find_forbidden_forks(board).iter_hot_pos().find_map(|forbidden_pos| {
         let (attack_direction, attack) = find_closed_four_response(board, Color::White, forbidden_pos)?;
         let forbidden_pattern = board.patterns.field[Color::Black][forbidden_pos.idx_usize()];
 
@@ -149,11 +147,7 @@ pub fn find_fork_four_responses<const R: RuleKind>(board: &Board<R>, fork_four_p
     let pattern = board.patterns.field[!board.player][fork_four_pos.idx_usize()];
     let mut responses = Bitfield::unit(fork_four_pos);
 
-    for direction in Direction::ALL {
-        if !pattern.has_at::<{ pattern::ANY_FOUR }>(direction) {
-            continue;
-        }
-
+    for direction in pattern.iter_complex_directions::<{ pattern::ANY_FOUR }>() {
         for pos in board.slices.four_responses::<R>(!board.player, fork_four_pos, direction) {
             if let Some(pos) = pos.ok() {
                 responses.set(pos);
@@ -205,11 +199,11 @@ pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(
 }
 
 pub fn find_forbidden_forks<const R: RuleKind>(board: &Board<R>) -> Bitfield {
-    board.patterns.forbidden_field & board.patterns.indexes[Color::White].fours()
+    board.patterns.forbidden_field & board.patterns.indexes[Color::White].closed_fours
 }
 
 fn find_closed_four_response<const R: RuleKind>(board: &Board<R>, color: Color, closed_four_pos: Pos) -> Option<(Direction, Pos)> {
-    let direction = board.patterns.field[color][closed_four_pos.idx_usize()].iter_closed_four_directions().next()?;
+    let direction = board.patterns.field[color][closed_four_pos.idx_usize()].iter_directions::<{ pattern::CLOSED_FOUR_SINGLE }>().next()?;
     let response = board.slices.closed_four_response::<R>(color, closed_four_pos, direction)?;
 
     Some((direction, response))
@@ -219,10 +213,8 @@ pub fn find_four_extensions_from<const R: RuleKind>(board: &Board<R>, color: Col
     let pattern = board.patterns.field[color][pos.idx_usize()];
     let mut responses = Bitfield::ZERO_FILLED;
 
-    for direction in Direction::ALL {
-        if pattern.has_at::<{ pattern::OPEN_THREE | pattern::POTENTIAL_FOUR | pattern::ANY_FOUR }>(direction) {
-            board.add_four_extensions(color, pos, direction, &mut responses);
-        }
+    for direction in pattern.iter_complex_directions::<{ pattern::LOWER_THREAT | pattern::POTENTIAL_FOUR }>() {
+        board.add_four_extensions(color, pos, direction, &mut responses);
     }
 
     responses

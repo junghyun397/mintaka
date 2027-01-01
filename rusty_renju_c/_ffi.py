@@ -92,7 +92,7 @@ class RustyRenjuLib:
         self._set = self._bind("board_set", ct.c_bool, ptr, ct.c_uint32, ptr)
         self._unset = self._bind("board_unset", ct.c_bool, ptr, ct.c_uint32, ptr)
         self._patterns_type = ct.c_uint32 * 256 * 2
-        self._patterns = self._bind("board_pattens", ct.c_bool, ptr, ct.POINTER(self._patterns_type))
+        self._patterns = self._bind("board_patterns", ct.c_bool, ptr, ct.POINTER(self._patterns_type))
         self.pattern_masks = {
             name: self._bind(name + "_mask", ct.c_uint32)()
             for name in ("closed_four", "open_four", "open_three", "close_three", "potential_three", "potential_four")

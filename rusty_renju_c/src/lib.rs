@@ -162,12 +162,12 @@ impl From<rusty_renju::board_io::BoardDescribe> for BoardDescribe {
 }
 
 #[repr(C)]
-pub struct BoardPattens {
-    pub black_pattens: [u32; rusty_renju::pattern::PATTERN_SIZE],
-    pub white_pattens: [u32; rusty_renju::pattern::PATTERN_SIZE],
+pub struct BoardPatterns {
+    pub black_patterns: [u32; rusty_renju::pattern::PATTERN_SIZE],
+    pub white_patterns: [u32; rusty_renju::pattern::PATTERN_SIZE],
 }
 
-size_and_align!(BoardPattens, rusty_renju_board_patterns_size, rusty_renju_board_patterns_align);
+size_and_align!(BoardPatterns, rusty_renju_board_patterns_size, rusty_renju_board_patterns_align);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rusty_renju_empty_hash() -> u64 {
@@ -387,17 +387,17 @@ pub extern "C" fn rusty_renju_board_describe(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rusty_renju_board_pattens(
+pub extern "C" fn rusty_renju_board_patterns(
     board: *const rusty_renju::board_io::AnyBoard,
-    out: *mut BoardPattens,
+    out: *mut BoardPatterns,
 ) -> bool {
     if !out.is_null()
         && let Some(board) = unsafe { board.as_ref() }
     {
-        unsafe { out.write(dispatch_any_board!(board, board => BoardPattens {
-            black_pattens: board.patterns.field[rusty_renju::notation::color::Color::Black]
+        unsafe { out.write(dispatch_any_board!(board, board => BoardPatterns {
+            black_patterns: board.patterns.field[rusty_renju::notation::color::Color::Black]
                 .map(u32::from),
-            white_pattens: board.patterns.field[rusty_renju::notation::color::Color::White]
+            white_patterns: board.patterns.field[rusty_renju::notation::color::Color::White]
                 .map(u32::from),
         })) }
         true

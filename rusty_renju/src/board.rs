@@ -545,14 +545,13 @@ impl<const R: RuleKind> Board<R> {
         let pos = context.parent_pos();
         let pattern = self.patterns.field[Color::Black][pos.idx_usize()];
 
-        for direction in pattern.iter_three_directions()
-            .filter(|&direction| !(
-                context.is_parent_direction(direction)
-                    || pattern.has_at::<{ pattern::POTENTIAL_FOUR }>(direction)
-            ))
-            .chain(pattern.iter_potential_four_directions())
-        {
-            if direction == direction_from {
+        for direction in pattern.iter_complex_directions::<{ pattern::OPEN_THREE | pattern::POTENTIAL_FOUR }>() {
+            if direction == direction_from
+                || (
+                    context.is_parent_direction(direction)
+                        && !pattern.has_at::<{ pattern::POTENTIAL_FOUR }>(direction)
+                )
+            {
                 continue;
             }
 
