@@ -267,29 +267,34 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         let (mut score, pos) = search_statics::find_immediate_win(&td.config, state, td.ply);
 
         if score.is_none() && pos.is_none() && depth_left > Depth::ZERO {
-            if let Some(fork_fours) = state.board.patterns.effective_fork_four_field(!state.board.player).ok() {
-                let mut responses = move_generator::generate_fork_four_responses(&state.board, fork_fours);
+            let fork_fours = state.board.patterns.effective_fork_four_field(!state.board.player).ok();
 
+            let responses = if let Some(fork_fours) = fork_fours {
+                move_generator::generate_fork_four_responses(&state.board, fork_fours)
+            } else if state.board.is_player_renju_black()
+                && let Some(forbidden_forks) = search_statics::find_forbidden_forks(&state.board).ok()
+            {
+                move_generator::generate_forbidden_fork_responses(&state.board, forbidden_forks)
+            } else if let Some(three_fours) = state.board.patterns.effective_fork_three_four_field(!state.board.player).ok() {
+                move_generator::generate_three_four_responses(&state.board, three_fours)
+            } else {
+                None
+            };
+
+            if let Some(mut responses) = responses {
                 if let Some(excluded) = excluded_move.ok() {
-                    responses.unset(excluded);
+                    responses.exclude(excluded);
                 }
 
                 threat_responses = responses.ok();
 
-                if threat_responses.is_none() {
+                if fork_fours.is_some() && threat_responses.is_none() {
                     score = if td.config.draw_in.is_some_and(|limit| state.len() + 4 > limit as usize) {
                         Score::DRAW
                     } else {
                         Score::lose_in(td.ply + 4)
                     }.into();
                 }
-            } else if state.board.is_player_renju_black()
-                && let Some(forbidden_forks) = search_statics::find_forbidden_forks(&state.board).ok()
-                && false // TODO
-            {
-                threat_responses = Some(move_generator::generate_forbidden_fork_responses(&state.board, forbidden_forks));
-            } else if let Some(three_fours) = state.board.patterns.effective_fork_three_four_field(!state.board.player).ok() {
-                threat_responses = move_generator::generate_three_four_responses(&state.board, three_fours);
             }
         }
 
@@ -367,6 +372,8 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             return score;
         }
     }
+
+    let on_threat = threat_responses.is_some();
 
     if depth_left <= Depth::ZERO {
         return if state.board.stones >= min_endgame_stones::<{ EndgameSearchKind::VCF }>() {
@@ -461,7 +468,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     // Internal iterative reduction
     if !NT::IS_ROOT
         && !singular_search
-        && threat_responses.is_none()
+        && !on_threat
         && tt_move.is_none()
         && depth_left >= params::IIR_MIN_DEPTH
     {
@@ -469,7 +476,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     }
 
     let defer_eval = cfg!(feature = "neural-eval")
-        && threat_responses.is_some() && depth_left <= Depth::UNIT;
+        && on_threat && depth_left <= Depth::UNIT;
 
     if static_eval.is_none() && !defer_eval {
         static_eval = td.evaluator.evaluate(&state.board).into();
@@ -481,7 +488,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     td.ss[td.ply].static_eval = static_eval;
 
-    let pruning_eval = static_eval.ok().filter(|_| !NT::IS_PV && threat_responses.is_none() && !singular_search);
+    let pruning_eval = static_eval.ok().filter(|_| !NT::IS_PV && !on_threat && !singular_search);
 
     let is_improving = td.ply > 1
         && pruning_eval.zip(td.ss[td.ply - 2].static_eval.ok())
@@ -532,14 +539,14 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     let width = if NT::IS_ROOT
         || singular_search
-        || (threat_responses.is_some() && (NT::IS_PV || alpha.is_mate()))
+        || (on_threat && (NT::IS_PV || alpha.is_mate()))
     {
         pos::BOARD_SIZE
     } else {
         let plies = depth_left.to_i32_ceil() as usize;
-        let wide = if threat_responses.is_some() { cut_node } else { NT::IS_PV || is_improving };
+        let wide = if on_threat { cut_node } else { NT::IS_PV || is_improving } as usize;
 
-        1 + plies * (1 + usize::from(wide))
+        1 + plies * (1 + wide)
     };
 
     let mut policy_leader = i16::MIN;
@@ -573,7 +580,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
         // late move reduction
         let reduction = if can_reduce && move_number > 1 + NT::IS_ROOT as usize
-            && (threat_responses.is_none() || !best_score.is_lose())
+            && (!on_threat || !best_score.is_lose())
         {
             let mut reduction = params::LMR_BASE + td.lmr_table.lookup(depth_left, move_number);
 
@@ -647,7 +654,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         // extension
         let extension = if singular {
             params::SINGULAR_EXTENSION
-        } else if on_three && threat_responses.is_none() // extend three
+        } else if on_three && !on_threat // extend three
             && !state.board.patterns.indexes[state.board.player].has_any_four()
             && !state.board.patterns.effective_fork_four_field(!state.board.player).is_empty()
         {

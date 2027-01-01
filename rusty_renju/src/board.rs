@@ -405,7 +405,7 @@ impl<const R: RuleKind> Board<R> {
             for overline_pos in overlines.iter_hot_pos() {
                 if !self.slices.simulate_set_slices(Color::Black, overline_pos)
                     .into_iter()
-                    .any(slice_statics::contains_overline)
+                    .any(|(_, stones)| slice_statics::contains_overline(stones))
                 {
                     self.patterns.candidate_overline_field.unset(overline_pos);
                 }

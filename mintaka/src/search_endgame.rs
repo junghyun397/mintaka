@@ -359,7 +359,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             moves.push(0, pos);
         } else if !Pf::COMPLETE_PROOF && let Some(previous) = previous_pos.ok() {
             if vcf_ply == 0 {
-                move_generator::generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }, false>(
+                move_generator::generate_all_endgame_moves::<R, { EndgameSearchKind::VCF }, false>(
                     &mut moves, state, previous,
                 );
             } else if vcf_ply < 4 || previous_pattern.has::<STRONG_VCF_COMPLEX>() {
@@ -372,7 +372,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 );
             }
         } else {
-            move_generator::generate_full_endgame_moves::<R, { EndgameSearchKind::VCF }, true>(
+            move_generator::generate_all_endgame_moves::<R, { EndgameSearchKind::VCF }, true>(
                 &mut moves, state, pos::CENTER,
             );
         }

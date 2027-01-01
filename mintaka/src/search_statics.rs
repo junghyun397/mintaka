@@ -7,7 +7,7 @@ use rusty_renju::notation::direction::Direction;
 use rusty_renju::notation::pos::{MaybePos, Pos};
 use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::notation::score::{MaybeScore, Score};
-use rusty_renju::{pattern, slice_statics};
+use rusty_renju::pattern;
 
 fn mate_in_ply<const R: RuleKind>(
     config: &Config, state: &GameState<R>, ply: usize,
@@ -77,7 +77,9 @@ fn find_fork_win<const R: RuleKind, const C: Color>(
 ) -> (MaybeScore, MaybePos) {
     // forbidden
     if R == RuleKind::Renju && C == Color::White
-        && let Some(pos) = find_forbidden_win(&state.board)
+        && let Some(forks) = find_forbidden_forks(&state.board).ok()
+        && let Some(pos) = forks.iter_hot_pos()
+            .find_map(|pos| find_forbidden_attack(&state.board, pos).map(|(attack, _)| attack))
     {
         return mate_in_ply(config, state, ply, 3, Score::win_in, pos.into())
     }
@@ -111,30 +113,40 @@ fn find_fork_win<const R: RuleKind, const C: Color>(
     (MaybeScore::NONE, MaybePos::NONE)
 }
 
-pub fn find_forbidden_win<const R: RuleKind>(board: &Board<R>) -> Option<Pos> {
-    find_forbidden_forks(board).iter_hot_pos().find_map(|forbidden_pos| {
-        let (attack_direction, attack) = find_closed_four_response(board, Color::White, forbidden_pos)?;
-        let forbidden_pattern = board.patterns.field[Color::Black][forbidden_pos.idx_usize()];
+pub enum ForbiddenFork {
+    Overline,
+    DoubleFour,
+    DoubleThree { open_four_extensions: [(Direction, Pos); 2] },
+}
 
-        if board.patterns.candidate_overline_field.is_hot(forbidden_pos) {
-            return Some(attack);
-        }
+pub fn find_forbidden_attack<const R: RuleKind>(board: &Board<R>, pos: Pos) -> Option<(Pos, ForbiddenFork)> {
+    let (direction, attack) = find_closed_four_response(board, Color::White, pos)?;
 
-        let blocks_four = forbidden_pattern.has_at::<{ pattern::CLOSED_FOUR_SINGLE }>(attack_direction)
-            && board.patterns.field[Color::Black][attack.idx_usize()].has_at::<{ pattern::ANY_FOUR }>(attack_direction);
+    if board.patterns.candidate_overline_field.is_hot(pos) {
+        return Some((attack, ForbiddenFork::Overline));
+    }
 
-        if forbidden_pattern.count_any_four() >= 2 + blocks_four as u32 {
-            return Some(attack);
-        }
+    let pattern = board.patterns.field[Color::Black][pos.idx_usize()];
+    let fours = pattern.count_any_four();
+    let break_double_four = fours == 2
+        && pattern.has_at::<{ pattern::CLOSED_FOUR_SINGLE }>(direction)
+        && board.slices.four_responses::<R>(Color::Black, pos, direction).any(|end| end == attack);
 
-        forbidden_pattern.iter_three_directions()
-            .filter(|&three_direction|
-                three_direction != attack_direction
-                    && has_valid_black_four_extension(board, forbidden_pos, three_direction, None)
-            )
-            .nth(1)
-            .map(|_| attack)
-    })
+    if fours >= 2 && !break_double_four {
+        return Some((attack, ForbiddenFork::DoubleFour));
+    }
+
+    // double-three
+    let mut extensions = pattern.iter_three_directions()
+        .filter(|&three| three != direction)
+        .filter_map(|three| {
+            find_black_four_extension(board, pos, three, |_| true)
+                .map(|extension| (three, extension))
+        });
+
+    let open_four_extensions = [extensions.next()?, extensions.next()?];
+
+    Some((attack, ForbiddenFork::DoubleThree { open_four_extensions }))
 }
 
 pub fn find_fork_four_responses<const R: RuleKind>(board: &Board<R>, fork_four_pos: Pos) -> Option<Bitfield> {
@@ -149,9 +161,7 @@ pub fn find_fork_four_responses<const R: RuleKind>(board: &Board<R>, fork_four_p
 
     for direction in pattern.iter_complex_directions::<{ pattern::ANY_FOUR }>() {
         for pos in board.slices.four_responses::<R>(!board.player, fork_four_pos, direction) {
-            if let Some(pos) = pos.ok() {
-                responses.set(pos);
-            }
+            responses.set(pos);
         }
     }
 
@@ -166,6 +176,10 @@ pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(
     board: &Board<R>, attacker: Color, three_four_pos: Pos,
 ) -> Option<Pos> {
     let renju_black = R == RuleKind::Renju && attacker == Color::Black;
+
+    if DEFENSE && renju_black && board.patterns.candidate_forbidden_field.is_hot(three_four_pos) {
+        return None;
+    }
 
     let (attack_direction, defense_pos) = find_closed_four_response(board, attacker, three_four_pos)?;
     let defense_pattern = board.patterns.field[!attacker][defense_pos.idx_usize()];
@@ -187,10 +201,12 @@ pub fn find_three_four_response<const R: RuleKind, const DEFENSE: bool>(
     }
 
     if renju_black {
+        let matches_forced = |extension| forced.is_none_or(|pos| pos == extension);
+
         board.patterns.field[attacker][three_four_pos.idx_usize()].iter_three_directions()
             .any(|three_direction|
                 three_direction != attack_direction
-                    && has_valid_black_four_extension(board, three_four_pos, three_direction, forced)
+                    && find_black_four_extension(board, three_four_pos, three_direction, matches_forced).is_some()
             )
             .then_some(defense_pos)
     } else {
@@ -204,7 +220,7 @@ pub fn find_forbidden_forks<const R: RuleKind>(board: &Board<R>) -> Bitfield {
 
 fn find_closed_four_response<const R: RuleKind>(board: &Board<R>, color: Color, closed_four_pos: Pos) -> Option<(Direction, Pos)> {
     let direction = board.patterns.field[color][closed_four_pos.idx_usize()].iter_directions::<{ pattern::CLOSED_FOUR_SINGLE }>().next()?;
-    let response = board.slices.closed_four_response::<R>(color, closed_four_pos, direction)?;
+    let response = board.slices.four_responses::<R>(color, closed_four_pos, direction).next()?;
 
     Some((direction, response))
 }
@@ -220,27 +236,19 @@ pub fn find_four_extensions_from<const R: RuleKind>(board: &Board<R>, color: Col
     responses
 }
 
-fn has_valid_black_four_extension<const R: RuleKind>(board: &Board<R>, origin: Pos, direction: Direction, forced: Option<Pos>) -> bool {
-    let stones = board.slices.calculate_window::<5>(Color::Black, direction, origin).0 as usize;
-    let mut extensions = slice_statics::BLACK_THREE_BLOCK_EXTENSION_LUT[slice_statics::EXTENSION][stones];
-
-    while let Some(bit) = extensions.lowest_one() {
-        let extension = origin.directional_offset_unchecked(direction, bit as isize - 4);
-        extensions &= extensions - 1;
-
-        if forced.is_some_and(|pos| pos != extension) {
-            continue;
+pub fn find_black_four_extension<const R: RuleKind>(
+    board: &Board<R>, origin: Pos, direction: Direction, valid: impl Fn(Pos) -> bool,
+) -> Option<Pos> {
+    board.slices.black_three_extensions(origin, direction).find(|&extension| {
+        if !valid(extension) {
+            return false;
         }
 
         let pattern = board.patterns.field[Color::Black][extension.idx_usize()];
-        if pattern.has_open_three_at(direction)
+
+        pattern.has_open_three_at(direction)
             && pattern.count_open_three() < 3
             && !pattern.has_any_four()
             && !board.patterns.candidate_overline_field.is_hot(extension)
-        {
-            return true;
-        }
-    }
-
-    false
+    })
 }

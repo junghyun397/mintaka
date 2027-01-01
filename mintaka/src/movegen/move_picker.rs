@@ -1,8 +1,7 @@
 use crate::movegen::move_generator;
-use crate::movegen::move_list::{MainMoveEntry, MainMoveList, MoveList};
+use crate::movegen::move_list::{MainMoveEntry, MainMoveList, MoveList, ThreatResponse};
 use crate::thread_data::ThreadData;
 use crate::thread_type::ThreadType;
-use rusty_renju::bitfield::Bitfield;
 use rusty_renju::game_state::GameState;
 use rusty_renju::notation::pos::MaybePos;
 use rusty_renju::notation::rule::RuleKind;
@@ -16,7 +15,7 @@ enum MoveStage {
 }
 
 pub struct MovePicker<const R: RuleKind> {
-    threat_responses: Option<Bitfield>,
+    threat_responses: Option<ThreatResponse>,
     stage: MoveStage,
     moves_buffer: MainMoveList,
     tt_move: MaybePos,
@@ -24,7 +23,7 @@ pub struct MovePicker<const R: RuleKind> {
 }
 
 impl<const R: RuleKind> MovePicker<R> {
-    pub fn init_new(tt_move: MaybePos, threat_responses: Option<Bitfield>, use_policy: bool) -> Self {
+    pub fn init_new(tt_move: MaybePos, threat_responses: Option<ThreatResponse>, use_policy: bool) -> Self {
         Self {
             threat_responses,
             stage: MoveStage::TT,
@@ -49,7 +48,9 @@ impl<const R: RuleKind> MovePicker<R> {
                     self.stage = MoveStage::Generate;
 
                     if let Some(tt_move) = self.tt_move.ok()
-                        && self.threat_responses.is_none_or(|field| field.is_hot(tt_move))
+                        && self.threat_responses.as_ref().is_none_or(|responses| 
+                            responses.all().is_hot(tt_move)
+                        )
                     {
                         return Some((move_generator::TT_MOVE_SCORE, MainMoveEntry {
                             pos: tt_move,
@@ -60,11 +61,7 @@ impl<const R: RuleKind> MovePicker<R> {
                     }
                 }
                 MoveStage::Generate => {
-                    let field = self.threat_responses.unwrap_or_else(|| {
-                        td.movegen_field() & state.board.legal_field(state.board.player)
-                    });
-
-                    move_generator::generate_moves(&mut self.moves_buffer, td, state, field, self.use_policy);
+                    move_generator::generate_moves(&mut self.moves_buffer, td, state, &self.threat_responses, self.use_policy);
 
                     self.stage = MoveStage::Moves;
                 }

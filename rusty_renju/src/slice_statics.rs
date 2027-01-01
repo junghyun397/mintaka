@@ -1,6 +1,6 @@
 use crate::notation::color::Color;
 use crate::notation::direction::Direction;
-use crate::notation::pos::{MaybePos, Pos};
+use crate::notation::pos::Pos;
 use crate::notation::rule::RuleKind;
 use crate::slice::{Slice, Slices};
 use crate::const_for;
@@ -54,33 +54,45 @@ impl Slice {
             (((blocks as u32) << index) >> 4) as u16
         }
     }
+
+    #[inline]
+    pub fn black_four_releases(&self, index: usize) -> u16 {
+        let (stones, blocks) = self.calculate_window::<11>(Color::Black, index);
+        let stones = stones | 0b100000;
+        let fives = match_five_positions::<{ RuleKind::Renju }>(stones, blocks, Color::Black);
+
+        let starts = calculate_five_in_a_rows((stones | fives) as u16);
+        let ends = starts >> 1 | starts << 5;
+
+        (((ends as u32) << index) >> 5) as u16 & !self.solid()
+    }
 }
 
 impl Slices {
-    pub fn closed_four_response<const R: RuleKind>(&self, color: Color, pos: Pos, direction: Direction) -> Option<Pos> {
-        let slice = self.access_slice_unchecked(direction, pos);
-        let index = slice.calculate_slice_idx(direction, pos);
+    #[inline]
+    pub fn four_responses<const R: RuleKind>(&self, color: Color, pos: Pos, direction: Direction) -> impl Iterator<Item=Pos> {
+        let (stones, blocks) = self.calculate_window::<11>(color, direction, pos);
+        let mut fives = match_five_positions::<R>(stones | 0b100000, blocks, color);
 
-        let (stones, blocks) = slice.calculate_window::<11>(color, index);
-        let five_slice_idx = match_five_positions::<R>(stones | 0b100000, blocks, color).lowest_one()?;
-        let offset = index as isize + five_slice_idx as isize - 5;
+        std::iter::from_fn(move || {
+            let bit = fives.lowest_one()?;
+            fives &= fives - 1;
 
-        Some(slice.start_pos.directional_offset_unchecked(direction, offset))
+            Some(pos.directional_offset_unchecked(direction, bit as isize - 5))
+        }).take(2)
     }
 
-    pub fn four_responses<const R: RuleKind>(&self, color: Color, pos: Pos, direction: Direction) -> [MaybePos; 2] {
-        let (stones, blocks) = self.calculate_window::<11>(color, direction, pos);
-        let fives = match_five_positions::<R>(stones | 0b100000, blocks, color);
-        let remaining = fives ^ fives.isolate_lowest_one();
+    #[inline]
+    pub fn black_three_extensions(&self, pos: Pos, direction: Direction) -> impl Iterator<Item=Pos> {
+        let (stones, _) = self.calculate_window::<5>(Color::Black, direction, pos);
+        let mut extensions = BLACK_THREE_BLOCK_EXTENSION_LUT[EXTENSION][stones as usize];
 
-        let response = |matches: u32| {
-            let offset = matches.lowest_one().unwrap_or(5) as isize - 5;
-            let target = pos.directional_offset_unchecked(direction, offset);
-            
-            if matches != 0 { target.into() } else { MaybePos::NONE }
-        };
+        std::iter::from_fn(move || {
+            let bit = extensions.lowest_one()?;
+            extensions &= extensions - 1;
 
-        [response(fives), response(remaining)]
+            Some(pos.directional_offset_unchecked(direction, bit as isize - 4))
+        })
     }
 }
 
@@ -136,11 +148,11 @@ pub const fn match_overline_positions(stones: u16, blocks: u16) -> u16 {
     matches & !(stones | blocks)
 }
 
-pub const BLOCK: usize = 0;
-pub const EXTENSION: usize = 1;
+const BLOCK: usize = 0;
+const EXTENSION: usize = 1;
 
 // Board::is_valid_double_three
-pub static BLACK_THREE_BLOCK_EXTENSION_LUT: [[u16; 32]; 2] = {
+static BLACK_THREE_BLOCK_EXTENSION_LUT: [[u16; 32]; 2] = {
     let mut lut = [[0u16; 32]; 2];
 
     /* .VOO. */ lut[BLOCK][0b11000] = 0b110001100; /* VVOOOVV */

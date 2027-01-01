@@ -1,5 +1,8 @@
 use std::mem::MaybeUninit;
+use rusty_renju::bitfield::Bitfield;
+use rusty_renju::board::Board;
 use rusty_renju::notation::pos::{self, Pos};
+use rusty_renju::notation::rule::RuleKind;
 use rusty_renju::utils::empty::Empty;
 
 #[derive(Debug, Copy, Clone)]
@@ -99,5 +102,43 @@ impl<E: Copy, const N: usize> MoveList<E, N> {
         self.top -= 1;
         self.scores[index] = self.scores[self.top];
         self.entries[index] = self.entries[self.top];
+    }
+}
+
+pub struct ThreatResponse {
+    pub attacks: Bitfield,
+    pub direct: Bitfield,
+    pub candidates: Bitfield,
+}
+
+impl ThreatResponse {
+    pub fn build<const R: RuleKind>(
+        board: &Board<R>, attacks: Bitfield, direct: Bitfield,
+    ) -> Self {
+        let extend = board.patterns.indexes[board.player].closed_fours;
+        let legal = board.legal_field(board.player);
+
+        Self {
+            attacks,
+            direct: direct & legal,
+            candidates: (direct | extend) & legal,
+        }
+    }
+
+    pub fn primary(&self) -> Bitfield {
+        self.direct & self.attacks
+    }
+
+    pub fn all(&self) -> Bitfield {
+        self.candidates
+    }
+
+    pub fn exclude(&mut self, pos: Pos) {
+        self.direct.unset(pos);
+        self.candidates.unset(pos);
+    }
+
+    pub fn ok(self) -> Option<Self> {
+        (!self.candidates.is_empty()).then_some(self)
     }
 }

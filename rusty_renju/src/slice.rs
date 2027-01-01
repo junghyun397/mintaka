@@ -223,16 +223,16 @@ impl Slices {
         slice.calculate_window::<WINDOW_SIZE>(color, slice_idx)
     }
 
-    pub fn simulate_set_slices(&self, color: Color, pos: Pos) -> [u16; 4] {
+    pub fn simulate_set_slices(&self, color: Color, pos: Pos) -> [(Direction, u16); 4] {
         [
-            self.horizontal_slices[pos.row_usize()].stones[color] | (0b1 << pos.col_usize()),
-            self.vertical_slices[pos.col_usize()].stones[color] | (0b1 << pos.row_usize()),
-            Self::ascending_slice_idx(pos).map(|idx|
+            (Direction::Horizontal, self.horizontal_slices[pos.row_usize()].stones[color] | (0b1 << pos.col_usize())),
+            (Direction::Vertical, self.vertical_slices[pos.col_usize()].stones[color] | (0b1 << pos.row_usize())),
+            (Direction::Ascending, Self::ascending_slice_idx(pos).map(|idx|
                 self.ascending_slices[idx].stones[color] | (0b1 << (pos.col() - self.ascending_slices[idx].start_col))
-            ).unwrap_or(0),
-            Self::descending_slice_idx(pos).map(|idx|
+            ).unwrap_or(0)),
+            (Direction::Descending, Self::descending_slice_idx(pos).map(|idx|
                 self.descending_slices[idx].stones[color] | (0b1 << (pos.col() - self.descending_slices[idx].start_col))
-            ).unwrap_or(0),
+            ).unwrap_or(0)),
         ]
     }
 
