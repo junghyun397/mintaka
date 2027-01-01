@@ -1,5 +1,5 @@
 use crate::memo::transposition_table;
-use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
+use crate::memo::tt_entry::TTDepth;
 use crate::movegen::move_generator;
 use crate::movegen::move_picker::MovePicker;
 use crate::{params, search_statics};
@@ -387,6 +387,12 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
     }
 
     let singular_search = excluded_move.is_some();
+    let (tt_entry, tt_write) = if singular_search {
+        (None, None)
+    } else {
+        let (entry, write) = td.tt.probe(state.board.hash_key);
+        (entry, Some(write))
+    };
 
     let mut static_eval: MaybeScore;
     let tt_move: MaybePos;
@@ -398,7 +404,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         static_eval = td.ss[td.ply].static_eval;
         tt_move = MaybePos::NONE;
         tt_pv = false;
-    } else if let Some(TTEntryBucketProbe { entry, .. }) = td.tt.probe(state.board.hash_key) {
+    } else if let Some(entry) = tt_entry {
         let tt_depth = entry.depth();
         let entry_tt_score = MaybeScore::from_i32(entry.score as i32);
         static_eval = MaybeScore::from_i32(entry.eval as i32);
@@ -410,7 +416,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
             && entry_tt_score.is_some()
             && match tt_depth {
                 TTDepth::Pvs(depth) => depth >= depth_left,
-                TTDepth::Quiescence(_) => false,
+                TTDepth::Eval | TTDepth::Quiescence(_) => false,
                 TTDepth::Proven => true,
             }
             && let entry_tt_score = transposition_table::decode_mate_distance(entry_tt_score.unwrap(), td.ply)
@@ -467,6 +473,10 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     if static_eval.is_none() && !defer_eval {
         static_eval = td.evaluator.evaluate(&state.board).into();
+
+        if let Some(write) = tt_write {
+            write.store(MaybePos::NONE, TTDepth::Eval, None, static_eval, MaybeScore::NONE, tt_pv);
+        }
     }
 
     td.ss[td.ply].static_eval = static_eval;
@@ -479,7 +489,8 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
 
     if let Some(static_eval) = pruning_eval
         && !beta.is_mate()
-    { // razoring
+    {
+        // razoring
         if depth_left <= RAZORING_MAX_DEPTH && !alpha.is_mate()
             && static_eval + razoring_margin(depth_left) <= alpha
         {
@@ -718,9 +729,9 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         }
     }
 
-    if singular_search {
+    let Some(tt_write) = tt_write else {
         return best_score;
-    }
+    };
 
     if move_number == 0 {
         best_score = static_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
@@ -743,8 +754,7 @@ fn pvs<const R: RuleKind, TH: ThreadType, NT: NodeType>(
         td.ht.update(state, searched, best_move, depth_left);
     }
 
-    td.tt.store(
-        state.board.hash_key,
+    tt_write.store(
         best_move,
         TTDepth::Pvs(depth_left),
         Some(score_kind),

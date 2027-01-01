@@ -1,10 +1,7 @@
-use crate::memo::tt_entry::{TTDepth, TTEntry, TTEntryBucket, TTEntryBucketProbe};
+use crate::memo::tt_entry::{TTEntry, TTEntryBucket, TTWrite};
 use crate::protocol::nodes::Nodes;
-use crate::utils::depth::Depth;
-use crate::utils::score_kind::ScoreKind;
 use rusty_renju::hash_key::HashKey;
-use rusty_renju::notation::pos::MaybePos;
-use rusty_renju::notation::score::{MaybeScore, Score};
+use rusty_renju::notation::score::Score;
 use rusty_renju::utils::byte_size::ByteSize;
 use std::fmt::{Debug, Display};
 #[cfg(feature = "compress-tt")]
@@ -145,90 +142,13 @@ pub struct TTView<'a> {
     pub age: u8,
 }
 
-impl TTView<'_> {
-    fn relative_age(&self, age: u8) -> u8 {
-        self.age.wrapping_sub(age) & TTEntry::MAX_AGE
-    }
-
+impl<'a> TTView<'a> {
     fn calculate_index(&self, key: HashKey) -> usize {
         ((u64::from(key) as u128 * (self.table.len() as u128)) >> 64) as usize
     }
 
-    pub fn probe(&self, key: HashKey) -> Option<TTEntryBucketProbe> {
-        let idx = self.calculate_index(key);
-        self.table[idx].probe(key)
-    }
-
-    pub fn update_entry(&self, key: HashKey, slot: usize, entry: TTEntry) {
-        let idx = self.calculate_index(key);
-
-        self.table[idx].store(slot, key, entry);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn store(
-        &self,
-        key: HashKey,
-        best_move: MaybePos,
-        depth: TTDepth,
-        maybe_score_kind: Option<ScoreKind>,
-        eval: MaybeScore,
-        score: MaybeScore,
-        is_pv: bool,
-    ) {
-        let bucket = &self.table[self.calculate_index(key)];
-
-        if let Some(TTEntryBucketProbe { slot, entry }) = bucket.probe(key) {
-            if match (depth, entry.depth()) {
-                (TTDepth::Proven, TTDepth::Proven) => match maybe_score_kind {
-                    Some(ScoreKind::Exact) => true,
-                    Some(ScoreKind::LowerBound) => score.unwrap_unchecked() >= entry.score as i32,
-                    Some(ScoreKind::UpperBound) => score.unwrap_unchecked() <= entry.score as i32,
-                    None => false,
-                },
-                (TTDepth::Proven, _) => true,
-                (_, TTDepth::Proven) => false,
-                _ if self.age != entry.age() => true,
-                (TTDepth::Pvs(new), TTDepth::Pvs(old)) => {
-                    maybe_score_kind == Some(ScoreKind::Exact)
-                        || new + Depth::from_i32(3 + 4 * is_pv as i32) > old
-                }
-                (TTDepth::Quiescence(new), TTDepth::Quiescence(old)) => new >= old,
-                (TTDepth::Pvs(_), TTDepth::Quiescence(_)) => true,
-                (TTDepth::Quiescence(_), TTDepth::Pvs(_)) => false,
-            } {
-                let best_move = best_move.or(entry.best_move);
-                let eval = eval.or(MaybeScore::from(entry.eval as i32));
-
-                let entry = TTEntry::new(self.age, best_move, depth, maybe_score_kind, eval, score, is_pv);
-
-                bucket.store(slot, key, entry);
-            }
-        } else {
-            let entries = bucket.load_entries();
-
-            let slot = if let Some(slot) = entries.iter().position(|&entry| entry == 0) {
-                slot
-            } else {
-                entries.into_iter()
-                    .enumerate()
-                    .min_by_key(|&(_, entry)| {
-                        let entry = TTEntry::from(entry);
-                        let depth = match entry.depth() {
-                            TTDepth::Pvs(depth) => depth,
-                            TTDepth::Quiescence(depth) => Depth::from_i32(i32::from(depth) / 20),
-                            TTDepth::Proven => Depth::from_i32(12),
-                        };
-
-                        depth - Depth::from_i32(6 * self.relative_age(entry.age()) as i32)
-                    })
-                    .unwrap().0
-            };
-
-            let entry = TTEntry::new(self.age, best_move, depth, maybe_score_kind, eval, score, is_pv);
-
-            bucket.store(slot, key, entry);
-        }
+    pub fn probe(&self, key: HashKey) -> (Option<TTEntry>, TTWrite<'a>) {
+        self.table[self.calculate_index(key)].probe(key, self.age)
     }
 
     pub fn prefetch(&self, key: HashKey) {

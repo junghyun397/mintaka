@@ -1,5 +1,5 @@
 use crate::memo::transposition_table;
-use crate::memo::tt_entry::{TTDepth, TTEntryBucketProbe};
+use crate::memo::tt_entry::TTDepth;
 use crate::movegen::move_generator;
 use crate::movegen::move_list::EndgameMoveList;
 use crate::principal_variation::PrincipalVariation;
@@ -228,8 +228,9 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
 
             let mate_ply = (Score::MATE.value_i32() - score.value_i32().abs()) as usize;
 
-            td.tt.store(
-                state.board.hash_key,
+            let (_, tt_write) = td.tt.probe(state.board.hash_key);
+
+            tt_write.store(
                 forced_move,
                 TTDepth::Proven,
                 Some(if score.is_win() { ScoreKind::LowerBound } else { ScoreKind::UpperBound }),
@@ -271,13 +272,15 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
     }
 
     let mut tt_move = MaybePos::NONE;
-    let mut cached_eval = MaybeScore::NONE;
+    let mut tt_eval = MaybeScore::NONE;
     let mut tt_pv = context.is_pv;
     let mut escape_vcf = false;
 
-    if let Some(TTEntryBucketProbe { entry, .. }) = td.tt.probe(state.board.hash_key) {
+    let (tt_entry, tt_write) = td.tt.probe(state.board.hash_key);
+
+    if let Some(entry) = tt_entry {
         tt_move = entry.best_move;
-        cached_eval = MaybeScore::from(entry.eval as i32);
+        tt_eval = MaybeScore::from(entry.eval as i32);
         tt_pv |= entry.is_pv();
 
         let depth = entry.depth();
@@ -292,7 +295,7 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
             && tt_score.ok().is_some_and(|score| !score.is_mate());
 
         if match depth {
-            TTDepth::Pvs(_) => false,
+            TTDepth::Eval | TTDepth::Pvs(_) => false,
             TTDepth::Quiescence(stored) => stored >= quiescence_depth,
             TTDepth::Proven => true,
         } {
@@ -315,31 +318,29 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         }
     }
 
-    let static_eval = if Pf::COMPLETE_PROOF {
+    let on_ply_limit = ply >= depth::MAX_PLY || state.history.is_full();
+    let can_stand_pat = !Pf::COMPLETE_PROOF && forced_move.is_none();
+
+    let mut best_score = if can_stand_pat {
+        let eval = tt_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
+        tt_eval = eval.into();
+        eval
+    } else if Pf::COMPLETE_PROOF || on_ply_limit {
         Score::DRAW
     } else {
-        let eval = cached_eval.unwrap_or_else(|| td.evaluator.evaluate(&state.board));
-        cached_eval = eval.into();
-        eval
+        Score::NEG_INF
     };
 
     let original_alpha = alpha;
     let mut best_move = MaybePos::NONE;
-    let mut best_proof = if !Pf::COMPLETE_PROOF && forced_move.is_some() {
-        Pf::stand_pat(Score::NEG_INF)
-    } else {
-        Pf::stand_pat(static_eval)
-    };
-    let mut best_score = best_proof.score();
+    let mut best_proof = Pf::stand_pat(best_score);
 
     'search: {
-        if ply >= depth::MAX_PLY || state.history.is_full() {
-            best_proof = Pf::stand_pat(if forced_move.is_some() { Score::DRAW } else { static_eval });
-            best_score = best_proof.score();
+        if on_ply_limit {
             break 'search;
         }
 
-        if !Pf::COMPLETE_PROOF && forced_move.is_none() {
+        if can_stand_pat {
             if best_score >= beta {
                 quiescence_depth = 0;
                 break 'search;
@@ -435,8 +436,9 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                         break 'candidate Pf::stand_pat(Score::DRAW);
                     }
 
-                    td.tt.store(
-                        state.board.hash_key,
+                    let (_, response_write) = td.tt.probe(state.board.hash_key);
+
+                    response_write.store(
                         response_pos,
                         TTDepth::Proven,
                         Some(if score.is_win() { ScoreKind::LowerBound } else { ScoreKind::UpperBound }),
@@ -484,14 +486,13 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
                 }
 
                 if (Pf::COMPLETE_PROOF || proof.score() > alpha) && proof.score().is_win() {
-                    let response_eval = td.evaluator.evaluate(&state.board).into();
+                    let (_, response_write) = td.tt.probe(state.board.hash_key);
 
-                    td.tt.store(
-                        state.board.hash_key,
+                    response_write.store(
                         response_pos.into(),
                         TTDepth::Proven,
                         Some(ScoreKind::UpperBound),
-                        response_eval,
+                        MaybeScore::NONE,
                         transposition_table::encode_mate_distance(-proof.score(), ply + 1).into(),
                         context.is_pv,
                     );
@@ -564,12 +565,11 @@ fn try_vcf<const R: RuleKind, const C: Color, TH: ThreadType, Pf: EndgameProof>(
         TTDepth::Quiescence(quiescence_depth)
     };
 
-    td.tt.store(
-        state.board.hash_key,
+    tt_write.store(
         best_move,
         depth,
         score_kind,
-        cached_eval,
+        tt_eval,
         if score_kind.is_some() {
             transposition_table::encode_mate_distance(best_score, ply).into()
         } else {

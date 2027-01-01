@@ -14,6 +14,7 @@ const KEY_SHIFT: u64 = 64 - KEY_SIZE as u64;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TTDepth {
+    Eval,
     Pvs(Depth),
     Quiescence(u8),
     Proven,
@@ -33,6 +34,7 @@ impl TTEntry {
     pub const MAX_AGE: u8 = 0b1111;
 
     const DEPTH_SHIFT: u32 = (Depth::SCALE / 256).ilog2();
+    const EVAL_ONLY_DEPTH: u16 = u16::MAX - 1;
 
     pub fn new(
         age: u8,
@@ -44,6 +46,7 @@ impl TTEntry {
         is_pv: bool,
     ) -> Self {
         let (depth, is_qsearch) = match depth {
+            TTDepth::Eval => (Self::EVAL_ONLY_DEPTH, true),
             TTDepth::Pvs(depth) => ((depth.value() >> Self::DEPTH_SHIFT) as u16, false),
             TTDepth::Quiescence(depth) => (u16::from(depth), true),
             TTDepth::Proven => (u16::MAX, true),
@@ -82,6 +85,7 @@ impl TTEntry {
         match (self.flags & 0b1000 != 0, self.depth) {
             (false, depth) => TTDepth::Pvs(Depth::from_value(i32::from(depth) << Self::DEPTH_SHIFT)),
             (true, u16::MAX) => TTDepth::Proven,
+            (true, Self::EVAL_ONLY_DEPTH) => TTDepth::Eval,
             (true, depth) => TTDepth::Quiescence(depth as u8),
         }
     }
@@ -108,11 +112,6 @@ pub struct TTEntryBucket {
     entries: [AtomicU64; 6]
 }
 
-pub struct TTEntryBucketProbe {
-    pub entry: TTEntry,
-    pub slot: usize,
-}
-
 assert_struct_sizes!(TTEntryBucket, size=64, align=64);
 
 impl TTEntryBucket {
@@ -124,30 +123,19 @@ impl TTEntryBucket {
 
     pub fn snapshot(&self) -> [u64; 8] {
         let [s0, s1] = self.signatures.each_ref().map(|s| s.load(Ordering::Acquire));
-        let [e0, e1, e2, e3, e4, e5] = self.load_entries();
+        let [e0, e1, e2, e3, e4, e5] = self.entries.each_ref().map(|e| e.load(Ordering::Relaxed));
 
         [s0, s1, e0, e1, e2, e3, e4, e5]
     }
 
-    fn pack_hash_key(key: HashKey) -> u64 {
-        u64::from(key) & KEY_MASK
-    }
-
-    pub fn load_entries(&self) -> [u64; Self::BUCKET_SIZE] {
-        std::array::from_fn(|slot_idx|
-            self.entries[slot_idx].load(Ordering::Relaxed)
-        )
-    }
-
-    pub fn probe(&self, key: HashKey) -> Option<TTEntryBucketProbe> {
-        let signature_hi = self.signatures[0].load(Ordering::Acquire);
-        let signature_lo = self.signatures[1].load(Ordering::Acquire);
-
-        let entries = self.load_entries();
+    pub fn probe(&self, key: HashKey, age: u8) -> (Option<TTEntry>, TTWrite<'_>) {
+        let key = u64::from(key) & KEY_MASK;
+        let [signature_hi, signature_lo] = self.signatures.each_ref().map(|s| s.load(Ordering::Acquire));
+        let raw_entries = self.entries.each_ref().map(|e| e.load(Ordering::Relaxed));
 
         let entries = Simd::<u64, 8>::from_array([
-            entries[0], entries[1], entries[2],
-            entries[3], entries[4], entries[5],
+            raw_entries[0], raw_entries[1], raw_entries[2],
+            raw_entries[3], raw_entries[4], raw_entries[5],
             0, 0,
         ]);
 
@@ -160,31 +148,41 @@ impl TTEntryBucket {
         let stored_signatures = (signatures >> Simd::<u64, 8>::from_array(Self::SIGNATURE_SHIFTS))
             & Simd::<u64, 8>::splat(KEY_MASK);
 
-        let entry_checksums = (entries * Simd::<u64, 8>::splat(Self::ENTRY_HASH_MUL))
-            >> KEY_SHIFT;
+        let entry_checksums = (entries * Simd::<u64, 8>::splat(Self::ENTRY_HASH_MUL)) >> KEY_SHIFT;
 
-        let signature_matches = (
-            (stored_signatures ^ entry_checksums).simd_eq(Simd::<u64, 8>::splat(Self::pack_hash_key(key)))
-                & entries.simd_ne(Simd::<u64, 8>::splat(0))
-        ).to_bitmask() & 0b111111;
+        let signature_matches =
+            (
+                (stored_signatures ^ entry_checksums).simd_eq(Simd::<u64, 8>::splat(key))
+                    & entries.simd_ne(Simd::<u64, 8>::splat(0))
+            )
+            .to_bitmask() & 0b111111;
 
-        let slot = signature_matches.lowest_one()? as usize;
+        let (entry, slot) = if let Some(slot) = signature_matches.lowest_one() {
+            let slot = slot as usize;
+            (Some(TTEntry::from(raw_entries[slot])), slot)
+        } else if let Some(slot) = raw_entries.iter().position(|&entry| entry == 0) {
+            (None, slot)
+        } else {
+            let slot = raw_entries.into_iter()
+                .enumerate()
+                .min_by_key(|&(_, entry)| {
+                    let entry = TTEntry::from(entry);
+                    let relative_age = age.wrapping_sub(entry.age()) & TTEntry::MAX_AGE;
+                    let depth = match entry.depth() {
+                        TTDepth::Eval => Depth::ZERO,
+                        TTDepth::Pvs(depth) => depth,
+                        TTDepth::Quiescence(depth) => Depth::from_i32(i32::from(depth) / 20),
+                        TTDepth::Proven => Depth::from_i32(12),
+                    };
 
-        Some(TTEntryBucketProbe { slot, entry: entries[slot].into() })
-    }
+                    depth - Depth::from_i32(6 * i32::from(relative_age))
+                })
+                .unwrap().0;
 
-    pub fn store(&self, slot: usize, key: HashKey, entry: TTEntry) {
-        let entry = u64::from(entry);
+            (None, slot)
+        };
 
-        let signature = Self::pack_hash_key(key) ^ (entry.wrapping_mul(Self::ENTRY_HASH_MUL) >> KEY_SHIFT);
-
-        self.entries[slot].store(entry, Ordering::Relaxed);
-
-        let shift = KEY_SIZE * (slot % 3);
-
-        self.signatures[slot / 3].try_update(Ordering::Release, Ordering::Relaxed, |old|
-            Some((old & !(KEY_MASK << shift)) | (signature << shift))
-        ).unwrap();
+        (entry, TTWrite { bucket: self, key: key as u32, slot: slot as u8, age })
     }
 
     pub fn clear(&self) {
@@ -206,5 +204,85 @@ impl TTEntryBucket {
                 (entry != 0 && TTEntry::from(entry).age() == reference_age) as usize
             })
             .sum()
+    }
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct TTWrite<'a> {
+    bucket: &'a TTEntryBucket,
+    key: u32,
+    slot: u8,
+    age: u8,
+}
+
+impl TTWrite<'_> {
+    fn signature(&self, word: u64) -> u64 {
+        u64::from(self.key) ^ (word.wrapping_mul(TTEntryBucket::ENTRY_HASH_MUL) >> KEY_SHIFT)
+    }
+
+    fn load(&self) -> Option<TTEntry> {
+        let slot = usize::from(self.slot);
+        let signatures = self.bucket.signatures[slot / 3].load(Ordering::Acquire);
+        let word = self.bucket.entries[slot].load(Ordering::Relaxed);
+        let signature = (signatures >> (KEY_SIZE * (slot % 3))) & KEY_MASK;
+
+        (word != 0 && signature == self.signature(word)).then(|| word.into())
+    }
+
+    fn write(&self, entry: TTEntry) {
+        let slot = self.slot as usize;
+        let entry = u64::from(entry);
+        let signature = self.signature(entry);
+        let shift = KEY_SIZE * (slot % 3);
+
+        self.bucket.entries[slot].store(entry, Ordering::Relaxed);
+        self.bucket.signatures[slot / 3].try_update(Ordering::Release, Ordering::Relaxed, |old|
+            Some((old & !(KEY_MASK << shift)) | (signature << shift))
+        ).unwrap();
+    }
+
+    pub fn store(
+        &self,
+        mut best_move: MaybePos,
+        depth: TTDepth,
+        score_kind: Option<ScoreKind>,
+        mut eval: MaybeScore,
+        score: MaybeScore,
+        is_pv: bool,
+    ) {
+        if let Some(mut entry) = self.load() {
+            let replace = match (depth, entry.depth()) {
+                (TTDepth::Eval, _) => {
+                    entry.eval = eval.unwrap_unchecked() as i16;
+                    return self.write(entry);
+                }
+                (_, TTDepth::Eval) => true,
+                (TTDepth::Proven, TTDepth::Proven) => match score_kind {
+                    Some(ScoreKind::Exact) => true,
+                    Some(ScoreKind::LowerBound) => score.unwrap_unchecked() >= entry.score as i32,
+                    Some(ScoreKind::UpperBound) => score.unwrap_unchecked() <= entry.score as i32,
+                    None => false,
+                },
+                (TTDepth::Proven, _) => true,
+                (_, TTDepth::Proven) => false,
+                _ if self.age != entry.age() => true,
+                (TTDepth::Pvs(new), TTDepth::Pvs(old)) => {
+                    score_kind == Some(ScoreKind::Exact)
+                        || new + Depth::from_i32(3 + 4 * is_pv as i32) > old
+                }
+                (TTDepth::Quiescence(new), TTDepth::Quiescence(old)) => new >= old,
+                (TTDepth::Pvs(_), TTDepth::Quiescence(_)) => true,
+                (TTDepth::Quiescence(_), TTDepth::Pvs(_)) => false,
+            };
+
+            if !replace {
+                return;
+            }
+
+            best_move = best_move.or(entry.best_move);
+            eval = eval.or(MaybeScore::from(entry.eval as i32));
+        }
+
+        self.write(TTEntry::new(self.age, best_move, depth, score_kind, eval, score, is_pv));
     }
 }
