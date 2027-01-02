@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -186,6 +187,24 @@ class PairResult:
         return cls(Opening.from_json(data["opening"]), (first, second))
 
 
+def calculate_elo(score: float) -> float:
+    if score == 0.0:
+        return -math.inf
+    if score == 1.0:
+        return math.inf
+    return 400.0 * math.log10(score / (1.0 - score))
+
+
+def calculate_elo_ci95(score: float, squared_errors: float, count: int) -> tuple[float, float]:
+    if count == 0:
+        return -math.inf, math.inf
+
+    variance = max(squared_errors, 1.0)
+    loglog = math.log(math.log(2.0 * variance))
+    radius = (1.7 * math.sqrt(variance * (loglog + 3.8)) + 3.4 * loglog + 13.0) / count
+    return calculate_elo(max(0.0, score - radius)), calculate_elo(min(1.0, score + radius))
+
+
 WDL = tuple[int, int, int]
 
 
@@ -193,6 +212,7 @@ class GameResults:
     def __init__(self):
         self.games: Counter[tuple[Color, Player | None]] = Counter()
         self.pentanomial = [0, 0, 0, 0, 0]
+        self.squared_errors = 0.0
 
     @property
     def pair_count(self) -> int:
@@ -220,6 +240,7 @@ class GameResults:
             elif snapshot.winner is None:
                 bucket += 1
 
+        self.squared_errors += (bucket / 4.0 - self.score) ** 2
         self.pentanomial[bucket] += 1
         return bucket / 2
 
@@ -235,11 +256,20 @@ class GameResults:
         wwdl = self.color_wdl(Color.WHITE)
         wdl = tuple(black + white for black, white in zip(bwdl, wwdl))
 
+        count = self.pair_count
+        score = self.score
+        lower, upper = calculate_elo_ci95(score, self.squared_errors, count)
+
         return {
+            "pairs": count,
+            "score": score,
             "pen": self.pentanomial.copy(),
-            "wdl": "-".join(map(str, wdl)),
-            "bwdl": "-".join(map(str, bwdl)),
-            "wwdl": "-".join(map(str, wwdl)),
+            "wdl": wdl,
+            "bwdl": bwdl,
+            "wwdl": wwdl,
+            "elo": calculate_elo(score),
+            "ci95": (lower, upper),
+            "ci95-hw": (upper - lower) / 2.0,
         }
 
 

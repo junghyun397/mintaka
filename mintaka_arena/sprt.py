@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from rusty_renju_c import log
 
-from . import arena
+from . import arena, monitor
 from .run import Run, new_parser
 
 
@@ -79,11 +79,15 @@ def main():
     decision = "inconclusive"
     stats = {}
 
-    bounds = f"[{lower:.3f}, {upper:.3f}]"
-    log.info(f"SPRT Started [0, {run.max_openings}]", {
+    bounds = (lower, upper)
+    hypotheses = (settings.elo0, settings.elo1)
+
+    log.info(f"SPRT Started", {
+        "max-openings": run.max_openings,
+        "elo-hypotheses": hypotheses,
         "bounds": bounds,
-        "elo": f"[{settings.elo0:g}, {settings.elo1:g}]",
     })
+    monitor.report(run, settings)
 
     with closing(run.results()) as pairs:
         for pair_result in pairs:
@@ -92,10 +96,12 @@ def main():
 
             stats = {
                 **results.progress_stats(),
-                "llr": f"{llr:.3f}",
+                "llr": llr,
+                "bounds": bounds,
             }
 
             log.info(f"Pair Finished [{results.pair_count}/{run.max_openings}]", stats)
+            monitor.report(run, settings, stats, pair_result)
 
             if llr <= lower:
                 decision = "rejected"
@@ -108,10 +114,10 @@ def main():
         "decision": decision,
         "completed_openings": results.pair_count,
         "max_openings": run.max_openings,
-        "elo": f"({settings.elo0:g}, {settings.elo1:g})",
-        "bounds": bounds,
+        "elo-hypotheses": hypotheses,
         **stats,
     })
+    monitor.report(run, settings, stats, decision=decision)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 import re
+import uuid
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -46,10 +47,16 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 
     parser.add_argument("--openings-file", type=Path, help="CSV with opening sequences in the first column")
     parser.add_argument("--max-openings", type=int, help="total pair limit including replayed pairs (default: all openings)")
+
     parser.add_argument("--cpus-per-pair", type=int, help="CPUs allocated to each game pair")
+
     parser.add_argument("--resume", action="store_true", help="restore run settings and replay completed pairs")
     parser.add_argument("--jsonl-path", type=Path, help="pair results (defaults to metadata path with .jsonl suffix)")
     parser.add_argument("--metadata-path", type=Path, help="write run settings, or read them with --resume")
+
+    parser.add_argument("--monitor-urls", action="extend", nargs="+", default=[],
+                        metavar="URL", help="base URLs for posting run progress")
+    parser.add_argument("--monitor-title", help="display name for the monitored run")
 
     parser.add_argument("--time-unit", type=str.lower, choices=list(TimeUnit), default=TimeUnit.CLOCK)
 
@@ -63,6 +70,7 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
 @dataclass
 class Run:
     mode: str
+    id: uuid.UUID
     game: arena.GameSettings
     workers: WorkerSettings
     sources: binary_manager.Sources
@@ -71,6 +79,8 @@ class Run:
     metadata_path: Path | None
     jsonl_path: Path | None
     resume: bool
+    monitor_urls: tuple[str, ...]
+    monitor_title: str | None
 
     @classmethod
     def parse[T](
@@ -147,8 +157,9 @@ class Run:
             settings = from_args(args)
 
         run = cls(
-            mode, game, workers, sources, openings, limit,
+            mode, uuid.uuid7(), game, workers, sources, openings, limit,
             metadata_path=args.metadata_path, jsonl_path=jsonl_path, resume=args.resume,
+            monitor_urls=tuple(args.monitor_urls), monitor_title=args.monitor_title,
         )
         return run, settings
 
