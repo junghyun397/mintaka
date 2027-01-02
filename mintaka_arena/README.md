@@ -1,24 +1,9 @@
 # mintaka-arena
 All scripts must be run from **project root**.
 
-## Arena Remote Worker
-
-### python
+## Web Monitor
 ```shell
-python3 -m mintaka_arena.arena_worker \
-  --address 127.0.0.1 \
-  --port 8051 \
-  --affinity-pool 0 1 2 3 4 5 6 7 \
-  --smt-affinity-pool 8 9 10 11 12 13 14 15 \
-  --bin-lib /opt/mintaka-arena-bins
-```
-
-### Docker
-```shell
-export ADDRESS=0.0.0.0 PORT=8051
-export AFFINITY_POOL="0 1 2 3 4 5 6 7"
-export SMT_AFFINITY_POOL="8 9 10 11 12 13 14 15"
-docker compose -f mintaka_arena/compose.yml up --build
+python3 -m mintaka_arena.webui --address localhost:8084
 ```
 
 ## sprt.py Sequential Probability Ratio Tester
@@ -41,7 +26,9 @@ python3 -m mintaka_arena.sprt \
   --elo0 -4.0 \
   --elo1 8.0 \
   --alpha 0.2 \
-  --beta 0.2
+  --beta 0.2 \
+  --monitor-urls http://localhost:8084 \
+  --monitor-title "SPRT Renju Short"
 ```
 
 ### SPRT Long
@@ -110,4 +97,24 @@ python3 -m mintaka_arena.elo \
   --max-openings 4000 \
   --base-elo 1000 \
   --target-elo 1000
+```
+
+## Arena Remote Worker
+
+### python
+```shell
+python3 -m mintaka_arena.arena_worker \
+  --address 127.0.0.1 \
+  --port 8051 \
+  --affinity-pool 0 1 2 3 4 5 6 7 \
+  --smt-affinity-pool 8 9 10 11 12 13 14 15 \
+  --bin-lib /opt/mintaka-arena-bins
+```
+
+### Docker
+```shell
+export ADDRESS=0.0.0.0 PORT=8051
+export AFFINITY_POOL="0 1 2 3 4 5 6 7"
+export SMT_AFFINITY_POOL="8 9 10 11 12 13 14 15"
+docker compose -f mintaka_arena/compose.yml up --build
 ```
