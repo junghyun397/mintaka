@@ -19,6 +19,8 @@ from . import arena
 from . import binary_manager
 from .engine import TimeUnit
 
+PREPARE_TIMEOUT_SECONDS = 600
+
 
 def request(address, path, data=None, timeout=None):
     message = urllib.request.Request(
@@ -63,8 +65,6 @@ def parse_worker(value: str, time_unit: TimeUnit) -> WorkerOptions:
 class WorkerSettings:
     workers: tuple[str, ...]
     priority: arena.Priority
-    timeout_start: float | None
-    timeout_play: float | None
     bin_lib: str
 
 
@@ -132,7 +132,7 @@ def remote_player(
     engines = request_json(address, "/prepare", {
         "rule": game.rule.name,
         "sources": binary_manager.sources_to_json(sources),
-    }, timeout=workers.timeout_start)
+    }, timeout=PREPARE_TIMEOUT_SECONDS)
 
     def play(opening: arena.Opening) -> arena.PairResult:
         data = {
@@ -140,10 +140,9 @@ def remote_player(
             "settings": settings,
             "priority": workers.priority,
             "opening": opening.to_json(),
-            "timeout": workers.timeout_play,
         }
 
-        with request(address, "/play", data, workers.timeout_play) as response:
+        with request(address, "/play", data) as response:
             for line in response:
                 result = json.loads(line)
                 if "status" in result:

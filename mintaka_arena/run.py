@@ -30,8 +30,6 @@ def new_parser(default_time: list[int]) -> argparse.ArgumentParser:
                         metavar="URL", help="http(s)://HOST:PORT?workers=N or local=N (default: local=2)")
     parser.add_argument("--priority", type=str.lower, choices=list(arena.Priority), default=arena.Priority.NORMAL,
                         help="remote scheduling priority (low is background only, default: normal)")
-    parser.add_argument("--timeout-start", type=float, help="engine preparation timeout in seconds")
-    parser.add_argument("--timeout-play", type=float, help="pair timeout in seconds, excluding queue time")
 
     for player in arena.Player:
         parser.add_argument(f"--{player}-protocol", type=str.lower, choices=list(Protocol),
@@ -96,8 +94,6 @@ class Run:
         workers = WorkerSettings(
             workers=tuple(args.workers),
             priority=arena.Priority(args.priority),
-            timeout_start=args.timeout_start,
-            timeout_play=args.timeout_play,
             bin_lib=args.bin_lib,
         )
         jsonl_path = args.jsonl_path

@@ -250,10 +250,9 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
             log.exception("Arena request failed", {"path": self.path})
             self.reply(500, {"error": str(error)})
 
-    def wait_for_slot(self, task: Task, timeout: float | None) -> bool:
-        interval = min(1, timeout / 2) if timeout else 1
+    def wait_for_slot(self, task: Task) -> bool:
         while True:
-            ready = task.ready.wait(interval)
+            ready = task.ready.wait(1)
             if self.server.scheduler.closed or select.select([self.connection], [], [], 0)[0]:
                 return False
 
@@ -273,7 +272,7 @@ class ArenaWorkerHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/x-ndjson")
             self.end_headers()
 
-            if not self.wait_for_slot(task, data["timeout"]):
+            if not self.wait_for_slot(task):
                 return
 
             cpus = scheduler.pool.affinity(task)
